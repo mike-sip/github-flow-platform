@@ -1,0 +1,4 @@
+# Fins de ligne LF partout (les scripts bash sont exécutés sur le VPS Linux)
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.pem binary
