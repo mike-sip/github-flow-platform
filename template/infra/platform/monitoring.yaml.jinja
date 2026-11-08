@@ -1,0 +1,33 @@
+# Observabilité : VictoriaMetrics (métriques + alertes), VictoriaLogs (logs), Grafana.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2" # après cert-manager (certificats du webhook)
+spec:
+  project: platform
+  sources:
+    - repoURL: https://victoriametrics.github.io/helm-charts/
+      chart: victoria-metrics-k8s-stack
+      targetRevision: 0.97.1
+      helm:
+        releaseName: monitoring
+        valueFiles:
+          - $values/infra/10-monitoring/values.yaml
+    - repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+      targetRevision: main
+      ref: values
+    # Ressources hors chart : route Grafana, collectes, règles d'alerte, dashboards
+    - repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+      targetRevision: main
+      path: infra/10-monitoring/manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true

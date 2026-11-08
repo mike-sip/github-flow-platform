@@ -1,0 +1,32 @@
+# Les AppProjects cloisonnent ce que chaque type d'application peut faire.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: previews
+  namespace: argocd
+spec:
+  description: Environnements éphémères, un par Pull Request
+  sourceRepos:
+    - https://github.com/[@ github_owner @]/[@ github_repo @].git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: "preview-pr-*"
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: production
+  namespace: argocd
+spec:
+  description: Production
+  sourceRepos:
+    - https://github.com/[@ github_owner @]/[@ github_repo @].git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: production
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace

@@ -1,0 +1,21 @@
+# Renovate (CronJob) : propose les mises à jour de dépendances sous forme de PR.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: renovate
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+    targetRevision: main
+    path: infra/09-renovate
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: renovate
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true

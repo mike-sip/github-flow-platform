@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Étape 3 — Registre Zot exposé sur https://registry.[@ domain @]
+#   - utilisateur "ci"     : push (GitHub Actions)
+#   - utilisateur "puller" : lecture seule (k3s/containerd pour tirer les images)
+# À lancer en root sur le VPS (écrit /etc/rancher/k3s/registries.yaml).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# renovate: datasource=helm depName=zot registryUrl=https://zotregistry.dev/helm-charts
+ZOT_CHART_VERSION="${ZOT_CHART_VERSION:-0.1.132}"   # zot v2.1.23
+REGISTRY_HOST="registry.[@ domain @]"
+CREDS_FILE="/root/registry-credentials.txt"
+
+if [[ -f "$CREDS_FILE" ]]; then
+  echo "==> Réutilisation des identifiants existants ($CREDS_FILE)"
+  # shellcheck disable=SC1090
+  source "$CREDS_FILE"
+else
+  echo "==> Génération des identifiants"
+  CI_PASSWORD="$(openssl rand -hex 24)"
+  PULLER_PASSWORD="$(openssl rand -hex 24)"
+  umask 077
+  cat >"$CREDS_FILE" <<EOF
+CI_PASSWORD=$CI_PASSWORD
+PULLER_PASSWORD=$PULLER_PASSWORD
+EOF
+fi
+
+HTPASSWD_FILE="$(mktemp)"
+trap 'rm -f "$HTPASSWD_FILE"' EXIT
+htpasswd -nbB ci "$CI_PASSWORD" >"$HTPASSWD_FILE"
+htpasswd -nbB puller "$PULLER_PASSWORD" >>"$HTPASSWD_FILE"
+
+echo "==> Zot"
+if kubectl -n argocd get application zot >/dev/null 2>&1; then
+  # Argo CD gère Zot (infra/platform/zot.yaml) et le htpasswd vient du SealedSecret
+  # registry/zot-secret. Pour changer un mot de passe : regénère le htpasswd,
+  # scelle-le (seal-existing.sh ou kubeseal), PR.
+  echo "    géré par Argo CD : pas de helm upgrade"
+else
+  helm repo add project-zot https://zotregistry.dev/helm-charts --force-update
+  helm upgrade --install zot project-zot/zot \
+    --namespace registry --create-namespace \
+    --version "$ZOT_CHART_VERSION" \
+    -f values.yaml \
+    --set-file secretFiles.htpasswd="$HTPASSWD_FILE" \
+    --wait
+fi
+
+kubectl apply -f route.yaml
+
+echo "==> Identifiants de pull pour k3s"
+umask 077
+cat >/etc/rancher/k3s/registries.yaml <<EOF
+configs:
+  "${REGISTRY_HOST}":
+    auth:
+      username: puller
+      password: "${PULLER_PASSWORD}"
+EOF
+systemctl restart k3s
+kubectl wait --for=condition=Ready node --all --timeout=180s
+
+echo "==> Test de connexion"
+sleep 5
+if curl -fsS -u "ci:${CI_PASSWORD}" "https://${REGISTRY_HOST}/v2/" >/dev/null; then
+  echo "Registre joignable ✅"
+else
+  echo "!! https://${REGISTRY_HOST}/v2/ ne répond pas encore (DNS, route ou certificat)." >&2
+fi
+
+echo
+echo "Ajoute ces secrets au dépôt GitHub (Settings > Secrets and variables > Actions) :"
+echo "  REGISTRY_USERNAME = ci"
+echo "  REGISTRY_PASSWORD = (valeur CI_PASSWORD dans $CREDS_FILE)"
+echo
+echo "✅ Registre prêt. Étape suivante : infra/04-buildkit/install.sh"

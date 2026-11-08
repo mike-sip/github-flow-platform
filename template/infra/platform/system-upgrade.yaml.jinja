@@ -1,0 +1,24 @@
+# system-upgrade-controller + Plan de mise à jour de k3s (GitOps des versions de k3s).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: system-upgrade
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+    targetRevision: main
+    path: infra/13-system-upgrade
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: system-upgrade
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true # le CRD Plan dépasse la limite d'annotation du client-side apply
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 3m }

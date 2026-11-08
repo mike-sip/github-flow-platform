@@ -1,0 +1,51 @@
+{{- if .Values.networkPolicy.enabled }}
+# Zéro confiance dans le namespace : tout est refusé, sauf ce qui est listé ici.
+# - entrée : Traefik (trafic web) sur le port http, vmagent (scrape) sur le port metrics
+# - sortie : DNS uniquement. L'app n'appelle aucun service : une compromission ne
+#   peut ni joindre les autres namespaces (registry, Argo CD...) ni exfiltrer vers Internet.
+# Les sondes du kubelet partent du nœud et ne sont pas filtrées (kube-router).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "demo-app.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+spec:
+  # Tous les pods du namespace, pas seulement l'app
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 3000 # http
+          protocol: TCP
+    {{- if .Values.metrics.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}
+      ports:
+        - port: 9091 # metrics
+          protocol: TCP
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+{{- end }}

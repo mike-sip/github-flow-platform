@@ -1,0 +1,55 @@
+# Supervision d'Argo CD : collecte de ses métriques + alertes sur l'état des Applications.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: argocd
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [argocd]
+  # Les 5 services *-metrics d'Argo CD (controller, server, repo-server,
+  # applicationset, notifications) exposent tous un port "http-metrics".
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: argocd
+  endpoints:
+    - port: http-metrics
+      interval: 30s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: argocd
+  namespace: monitoring
+spec:
+  groups:
+    - name: argocd
+      rules:
+        # Les previews sont éphémères et peuvent être cassées par une PR en cours : pas d'alerte.
+        - alert: ArgoCDProductionUnhealthy
+          expr: argocd_app_info{project="production", health_status!~"Healthy|Progressing"} == 1
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: "La prod ({{ $labels.name }}) est {{ $labels.health_status }}"
+            description: "L'Application {{ $labels.name }} n'est plus Healthy depuis 5 min. Voir https://argocd.[@ domain @]/applications/argocd/{{ $labels.name }}"
+        - alert: ArgoCDAppUnhealthy
+          expr: argocd_app_info{project!~"production|previews", health_status!~"Healthy|Progressing"} == 1
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ $labels.name }} est {{ $labels.health_status }}"
+            description: "L'Application {{ $labels.name }} (projet {{ $labels.project }}) n'est plus Healthy depuis 10 min."
+        - alert: ArgoCDAppOutOfSync
+          expr: argocd_app_info{project!="previews", sync_status!="Synced"} == 1
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ $labels.name }} est {{ $labels.sync_status }} depuis 15 min"
+            description: "Argo CD n'arrive pas à aligner le cluster sur Git pour {{ $labels.name }} (sync automatique en échec ou bloquée)."
+        - alert: ArgoCDSyncFailed
+          expr: increase(argocd_app_sync_total{project!="previews", phase=~"Error|Failed"}[10m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "Échec de synchronisation de {{ $labels.name }}"
+            description: "Une synchronisation de {{ $labels.name }} a échoué ({{ $labels.phase }}) dans les 10 dernières minutes."

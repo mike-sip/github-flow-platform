@@ -1,0 +1,19 @@
+# Application racine (app of apps) : déclare toutes les Applications de infra/platform/.
+# À appliquer UNE fois à la main (bootstrap) ; ensuite tout passe par Git.
+#   kubectl apply -f infra/root-app.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+    targetRevision: main
+    path: infra/platform
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }

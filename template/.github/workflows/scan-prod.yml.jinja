@@ -1,0 +1,80 @@
+# Rescan quotidien de l'image EN PRODUCTION : une CVE publiée après le build passe
+# inaperçue au scan de la CI. Si Trivy trouve des vulnérabilités HIGH/CRITICAL
+# corrigeables, une issue "vulnerabilites" est ouverte (ou mise à jour), puis fermée
+# quand l'image est à nouveau propre. Corriger = reconstruire l'image (merge sur main
+# ou PR Renovate de l'image de base).
+name: Scan de l'image de prod
+
+on:
+  schedule:
+    - cron: "17 5 * * *" # tous les jours vers 06:17 / 07:17 (heure de Paris)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  IMAGE: registry.[@ domain @]/demo-app
+
+jobs:
+  scan:
+    runs-on: arc-runners
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image déployée en prod
+        id: prod
+        run: |
+          tag=$(sed -nE 's/^\s*tag:\s*(\S+)\s*$/\1/p' chart/app/values-prod.yaml)
+          echo "ref=${IMAGE}:${tag}" >> "$GITHUB_OUTPUT"
+          echo "Image de prod : ${IMAGE}:${tag}"
+
+      - name: Scanner (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          TRIVY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        with:
+          image-ref: ${{ steps.prod.outputs.ref }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          output: trivy-report.txt
+          exit-code: "0"
+
+      - name: Ouvrir, mettre à jour ou fermer l'issue
+        uses: actions/github-script@v9
+        env:
+          IMAGE_REF: ${{ steps.prod.outputs.ref }}
+        with:
+          script: |
+            const fs = require('fs');
+            const report = fs.readFileSync('trivy-report.txt', 'utf8');
+            // Trivy écrit "Total: N (HIGH: x, CRITICAL: y)" par cible scannée
+            const total = [...report.matchAll(/Total: (\d+)/g)].reduce((s, m) => s + Number(m[1]), 0);
+            const label = 'vulnerabilites';
+            const title = `🛡️ Vulnérabilités corrigeables dans l'image de prod`;
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: label });
+            core.summary.addHeading(`Image de prod : ${process.env.IMAGE_REF}`, 3)
+              .addRaw(`${total} vulnérabilité(s) HIGH/CRITICAL corrigeable(s)\n\n`)
+              .addCodeBlock(report).write();
+
+            if (total > 0) {
+              const body = `**${total}** vulnérabilité(s) HIGH/CRITICAL avec correctif dans \`${process.env.IMAGE_REF}\` (${runUrl}).\n\n` +
+                `Correction : reconstruire l'image (merge sur \`main\`, ou PR Renovate de l'image de base \`node\`).\n\n` +
+                '```\n' + report.slice(0, 60000) + '\n```';
+              if (open.length === 0) {
+                await github.rest.issues.createLabel({ ...context.repo, name: label, color: 'd93f0b' }).catch(() => {});
+                await github.rest.issues.create({ ...context.repo, title, labels: [label], body });
+              } else {
+                await github.rest.issues.update({ ...context.repo, issue_number: open[0].number, body });
+              }
+            } else {
+              for (const issue of open) {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: issue.number, body: `✅ Plus aucune vulnérabilité HIGH/CRITICAL corrigeable dans \`${process.env.IMAGE_REF}\` (${runUrl}).` });
+                await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed' });
+              }
+            }

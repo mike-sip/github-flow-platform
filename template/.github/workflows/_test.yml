@@ -1,0 +1,19 @@
+# Workflow réutilisable : appelé par ci.yml (PR) et release.yml (main).
+name: Tests
+
+on:
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: arc-runners # runners self-hosted (infra/05-arc)
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test

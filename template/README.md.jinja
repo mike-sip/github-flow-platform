@@ -1,0 +1,295 @@
+# DevOps Preview Lab — GitHub Flow + previews par PR sur k3s
+
+Lab d'apprentissage DevOps : une petite app Node.js, déployée sur un VPS OVH avec Kubernetes (k3s),
+où **chaque Pull Request obtient automatiquement son propre environnement** sur
+`https://pr-<numéro>.preview.<domaine>`, supprimé à la fermeture de la PR.
+
+GitHub héberge uniquement le code et les PR. **Tout le reste est self-hosted et open-source.**
+
+```
+Dev ──PR──▶ GitHub ──(job)──▶ Runner ARC (pod éphémère sur le VPS)
+               │                 │ tests, puis build via BuildKit
+               │                 ▼
+               │            Zot (registry.<domaine>)
+               │                 ▲ pull (containerd)
+          webhook                │
+               ▼                 │
+        Argo CD ApplicationSet ──┴──▶ namespace preview-pr-N ──▶ https://pr-N.preview.<domaine>
+               │
+               └──▶ commentaire + "Deployment" dans la PR (Argo CD Notifications)
+
+merge sur main ─▶ build main-<sha> ─▶ commit du tag dans values-prod.yaml ─▶ Argo CD ─▶ https://app.<domaine>
+```
+
+| Brique | Outil | Dossier |
+|---|---|---|
+| Kubernetes | k3s | `infra/00-vps` |
+| TLS (wildcard, DNS-01 OVH) | cert-manager + cert-manager-webhook-ovh | `infra/01-cert-manager` |
+| Routage | Traefik (inclus dans k3s) + Gateway API | `infra/02-gateway` |
+| Registre d'images | Zot | `infra/03-registry` |
+| Build d'images | BuildKit rootless | `infra/04-buildkit` |
+| Runners CI | Actions Runner Controller (ARC) | `infra/05-arc` |
+| GitOps, previews, notifications, SSO | Argo CD (+ ApplicationSet, Notifications, Dex) | `infra/06-argocd` |
+| Sauvegardes (vers OVH Object Storage) | Velero + Kopia | `infra/07-velero` |
+| Secrets chiffrés dans Git | Sealed Secrets (appliqués par Argo CD) | `infra/08-sealed-secrets`, `infra/secrets` |
+| Infra gérée par Argo CD (app of apps) | Application racine `platform-root` | `infra/root-app.yaml`, `infra/platform` |
+| Mises à jour des dépendances | Renovate (CronJob, GitHub App) | `infra/09-renovate`, `renovate.json` |
+| Observabilité (métriques, logs, alertes) | VictoriaMetrics, VictoriaLogs, Grafana (`https://grafana.<domaine>`) | `infra/10-monitoring` |
+| Notifications push des alertes | ntfy self-hosted (`https://ntfy.<domaine>`, app mobile ntfy) | `infra/11-ntfy` |
+| Supply chain : scan et signature des images | Trivy + cosign (CI) | `.github/actions/scan-and-sign` |
+| Mises à jour de k3s (GitOps) | system-upgrade-controller + Plan | `infra/13-system-upgrade` |
+| App | Node.js sans dépendance + `node:test` | `app/` |
+| Packaging | Helm | `chart/app` |
+| CI/CD | GitHub Actions | `.github/workflows` |
+
+---
+
+## 0. Prérequis
+
+- **VPS OVH** sous Ubuntu 24.04 LTS (ou Debian 12), **4 vCPU / 8 Go de RAM minimum**, 80 Go de disque, avec ta clé SSH.
+- **Un domaine dont la zone DNS est chez OVH.**
+- **Un dépôt GitHub privé** pour ce projet. C'est important : avec des runners self-hosted, une PR venant d'un fork sur un dépôt public exécuterait du code sur ton serveur.
+
+### DNS (zone OVH)
+
+| Type | Nom | Cible |
+|---|---|---|
+| A | `*` | IP du VPS |
+| A | `*.preview` | IP du VPS |
+
+Un enregistrement explicite existant (par exemple `www` ou `mail`) reste prioritaire sur le wildcard.
+
+## 1. Configurer le projet
+
+Ce dépôt a été généré par le template Copier `github-flow-platform` à partir d'un fichier `stack.yaml` (domaine, dépôt GitHub, fournisseurs…). Les valeurs utilisées sont dans `.copier-answers.yml`.
+
+- **Changer une valeur** (domaine, bucket…) : `uvx copier update --data <clé>=<valeur>`, puis relire le diff et ouvrir une PR.
+- **Récupérer les évolutions du template** : `uvx copier update`, puis relire le diff et ouvrir une PR.
+
+`admin_email` doit être l'email principal du compte GitHub administrateur : c'est lui qui reçoit le rôle admin dans Argo CD via le SSO GitHub.
+
+Pousse ensuite le projet sur GitHub (branche `main`).
+
+## 2. Créer les accès GitHub
+
+On crée deux GitHub Apps (Settings > Developer settings > GitHub Apps > New), une par composant, pour appliquer le principe du moindre privilège. Pour chacune : décoche « Webhook Active », génère une **clé privée** (.pem), puis **installe l'app sur le dépôt**. L'ID d'installation figure dans l'URL de la page d'installation.
+
+| App | Permissions (Repository) | Utilisée par |
+|---|---|---|
+| `lab-arc` | Administration : Read & write, Metadata : Read | ARC (enregistrement des runners) |
+| `lab-argocd` | Contents : Read, Metadata : Read, Pull requests : Read & write, Commit statuses : Read & write, Deployments : Read & write | Argo CD (lecture du dépôt, détection des PR, notifications) |
+| `lab-release` | Contents : Read & write, Metadata : Read | `release.yml` (push du tag de prod sur `main`, autorisé à contourner le ruleset) |
+
+Optionnel, pour le SSO : crée une **OAuth App** avec comme callback `https://argocd.<domaine>/api/dex/callback`.
+
+Pour les clés API OVH (DNS-01), passe par https://eu.api.ovh.com/createToken/ avec les droits `GET/POST/PUT/DELETE` sur `/domain/zone/*`.
+
+## 3. Installer l'infrastructure (sur le VPS)
+
+Clone le dépôt sur le VPS, copie les `.pem` (par exemple dans `/root/`) et exécute les étapes **dans l'ordre**, en root :
+
+```bash
+sudo ./infra/00-vps/bootstrap.sh
+```
+
+```bash
+export OVH_APPLICATION_KEY=... OVH_APPLICATION_SECRET=... OVH_CONSUMER_KEY=...
+./infra/01-cert-manager/install.sh
+```
+
+```bash
+./infra/02-gateway/install.sh
+```
+
+```bash
+./infra/03-registry/install.sh
+```
+
+```bash
+./infra/04-buildkit/install.sh
+```
+
+```bash
+export ARC_APP_ID=... ARC_INSTALLATION_ID=... ARC_PRIVATE_KEY_FILE=/root/lab-arc.pem
+./infra/05-arc/install.sh
+```
+
+```bash
+export ARGOCD_APP_ID=... ARGOCD_INSTALLATION_ID=... ARGOCD_PRIVATE_KEY_FILE=/root/lab-argocd.pem
+export DEX_GITHUB_CLIENT_ID=... DEX_GITHUB_CLIENT_SECRET=...   # optionnel
+./infra/06-argocd/install.sh
+```
+
+```bash
+read -rp  "Access key : " VELERO_S3_ACCESS_KEY; export VELERO_S3_ACCESS_KEY
+read -rsp "Secret key : " VELERO_S3_SECRET_KEY; echo; export VELERO_S3_SECRET_KEY
+export VELERO_BUCKET=mon-bucket VELERO_REGION=gra
+./infra/07-velero/install.sh
+```
+
+```bash
+./infra/08-sealed-secrets/install.sh
+```
+
+Une fois Sealed Secrets installé, les secrets saisis ci-dessus (clés OVH, GitHub Apps, Dex, S3) sont scellés dans `infra/secrets/` et appliqués par Argo CD : relancer un script ne les redemande plus.
+
+### App of apps : l'infra gérée par Argo CD
+
+Le script 08 applique `infra/root-app.yaml` : l'Application racine `platform-root` déclare toutes celles de `infra/platform/` (un fichier par composant : chart Helm + fichier de valeurs du dépôt). À partir de là, **monter une version ou changer une valeur = une PR** sur `infra/platform/` ou sur le `values.yaml` du composant ; plus de `helm upgrade` à la main. Les scripts d'install ne servent plus qu'au tout premier démarrage du cluster et sautent l'étape Helm d'un composant déjà géré par Argo CD.
+
+Sont gérés par Argo CD : **tout le cluster**, y compris Argo CD lui-même (`infra/platform/argocd.yaml`). Seul ce que k3s gère seul (Traefik, CRDs Gateway API) reste hors Argo CD ; Traefik est configuré via le `HelmChartConfig` de `infra/02-gateway`, lui-même appliqué par Argo CD.
+
+Restent hors Kubernetes, gérés par les scripts : l'OS du VPS (`00-vps`), `/etc/rancher/k3s/registries.yaml` et `/root/registry-credentials.txt` (`03-registry`).
+
+**Si une mauvaise config casse Argo CD** (il ne peut alors plus se réparer lui-même), on le réapplique depuis le VPS :
+
+```bash
+helm template argocd argo/argo-cd --version 10.15.0 -n argocd -f infra/06-argocd/values.yaml \
+  --set redisSecretInit.enabled=false | kubectl apply --server-side --force-conflicts -f -
+```
+
+### Observabilité
+
+`infra/10-monitoring` (chart `victoria-metrics-k8s-stack`, Application `monitoring`) :
+
+- **Métriques** : vmagent collecte nœud, kubelet, kube-state-metrics, CoreDNS, API server et les composants VictoriaMetrics ; stockage VMSingle, 15 jours.
+- **Logs** : vlagent (DaemonSet) envoie les logs de tous les pods à VictoriaLogs, 7 jours. Dans Grafana : *Explore* → datasource *VictoriaLogs*, requêtes LogsQL (ex. `kubernetes.pod_namespace:production error`).
+- **Alertes** : règles Kubernetes par défaut, sauvegardes Velero (échec, plus de 26 h sans succès), certificats (non prêts, expiration < 14 j / < 5 j), alertes mémoire du nœud calibrées sur l'incident Kyverno (disponible < 20 % / < 10 %, pression mémoire PSI > 5 %), évaluées par vmalert, visibles dans Grafana (*Alerting*), et **envoyées en push** par Alertmanager sur ntfy (topic `alertes`, regroupées par alerte et namespace, rappel toutes les 12 h, notification de résolution). Abonnement : app ntfy, serveur `https://ntfy.<domaine>`, utilisateur `mike`, mot de passe : `kubectl -n ntfy get secret ntfy-auth -o jsonpath='{.data.mike-password}' | base64 -d`.
+- **Grafana** : connexion via GitHub uniquement (OAuth App dont l'identifiant est scellé dans `monitoring/grafana-github-oauth`), réservée au compte autorisé dans `role_attribute_path`. Compte admin de secours (si le SSO casse) : mot de passe via `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d`, utilisable sur l'API (authentification basique) ; pour l'interface, repasser temporairement `auth.disable_login_form` à `false` dans `values.yaml`.
+- **Argo CD** : métriques de ses composants collectées, dashboard officiel *ArgoCD*, alertes si la prod n'est plus Healthy, si une Application reste OutOfSync 15 min ou si une synchronisation échoue (previews exclues).
+- **Demo app** : l'app expose `/metrics` sur un port dédié (9091, jamais routé publiquement) — requêtes par route et statut, histogramme de latence, version déployée, mémoire. Le chart crée un `VMServiceScrape` : la prod et chaque preview sont collectées automatiquement. Dashboard *Demo app (prod et previews)* ; alertes prod : app injoignable, plus de 5 % d'erreurs 5xx, p95 > 1 s.
+- **Sonde externe** (`.github/workflows/external-probe.yml`) : toutes les 30 min, un runner hébergé par GitHub (hors VPS) interroge les services publics. Si le VPS tombe (et ntfy avec lui), il ouvre une issue `incident` (notification GitHub + email) puis la ferme au rétablissement. Test : *Actions → Sonde externe → Run workflow* avec `simuler_panne`.
+- Ressources hors chart (route Grafana, collectes, règles, dashboards) : `infra/10-monitoring/manifests/`.
+
+### Modifier ou ajouter un secret
+
+La clé publique du cluster est dans `infra/08-sealed-secrets/pub-cert.pem` : on peut sceller depuis n'importe quel poste, sans accès au cluster.
+
+```bash
+kubectl create secret generic mon-secret -n mon-ns --from-literal=cle=valeur --dry-run=client -o yaml \
+  | kubeseal --cert infra/08-sealed-secrets/pub-cert.pem --format yaml > infra/secrets/mon-ns-mon-secret.yaml
+```
+
+Puis PR et merge : Argo CD (Application `infra-secrets`) l'applique. Un secret déjà présent dans le cluster se scelle avec `infra/08-sealed-secrets/seal-existing.sh <ns> <nom>`.
+
+**Garde une copie de la clé privée** du contrôleur hors du cluster (`kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml`). Velero la sauvegarde aussi, mais sans elle, les fichiers de `infra/secrets/` sont indéchiffrables.
+
+Chaque script est **idempotent** (tu peux le relancer) et indique l'étape suivante.
+Astuce : pour tes premiers essais, mets `letsencrypt-staging` dans `infra/02-gateway/gateway.yaml` afin de ne pas épuiser le quota Let's Encrypt.
+
+Pour utiliser `kubectl` depuis ton PC sans ouvrir le port 6443 :
+
+```bash
+ssh -N -L 6443:127.0.0.1:6443 user@IP_DU_VPS
+```
+
+(puis copie `/etc/rancher/k3s/k3s.yaml` dans `~/.kube/config` sur ton PC)
+
+## 4. Finaliser la configuration GitHub
+
+Dans le dépôt :
+
+1. **Secrets Actions** : `REGISTRY_USERNAME` = `ci`, `REGISTRY_PASSWORD` = la valeur `CI_PASSWORD` de `/root/registry-credentials.txt` sur le VPS, et `RELEASE_APP_PRIVATE_KEY` = le contenu du `.pem` de l'App `lab-release`. **Variable Actions** : `RELEASE_APP_ID` = l'App ID de `lab-release`.
+2. **Webhooks** (content type `application/json`, secret = contenu de `/root/argocd-webhook-secret.txt`) :
+   - `https://argocd.<domaine>/api/webhook` pour l'événement **Pushes** ;
+   - `https://argocd-appset.<domaine>/api/webhook` pour l'événement **Pull requests**.
+3. **Label** : crée un label `preview` (la CI l'ajoute automatiquement, mais il doit exister).
+4. *(Recommandé)* **Ruleset sur `main`** : PR obligatoire et check `test / test` requis, avec l'App `lab-release` en *bypass* (c'est elle qui pousse le tag de prod). Sur un dépôt privé, les rulesets ne sont appliqués qu'avec un plan payant (GitHub Pro ou Team).
+
+## 5. Le flux au quotidien (GitHub Flow)
+
+1. `git switch -c feat/ma-feature`, puis tu codes et tu pousses.
+2. Tu ouvres une PR vers `main`.
+3. **CI** (`ci.yml`) : tests, puis build de l'image `pr-<N>-<sha>`, push sur Zot, puis ajout du label `preview`.
+4. **Argo CD** crée l'Application `preview-pr-<N>` dans le namespace `preview-pr-<N>`.
+5. Dès que les pods sont prêts, la PR reçoit un **commentaire avec l'URL**, un statut `argocd/preview` et un environnement « Deployment ».
+6. Chaque nouveau push met la preview à jour. L'ancienne version reste servie tant que la nouvelle n'est pas prête.
+7. **Merge** : `release.yml` construit `main-<sha>` et commite le tag dans `chart/app/values-prod.yaml`, puis Argo CD déploie la prod sur `https://app.<domaine>`.
+8. PR fermée : l'Application, le namespace et tout son contenu sont supprimés. Zot purge les images `pr-*` au bout de 7 jours.
+
+Pour tester l'app en local :
+
+```bash
+cd app && npm test && npm start
+```
+
+## 6. Dépannage
+
+| Symptôme | Commande |
+|---|---|
+| Le certificat n'est jamais prêt | `kubectl -n gateway describe certificate wildcard`, `kubectl get challenges -A`, `kubectl -n cert-manager logs deploy/cert-manager-webhook-ovh` |
+| Les jobs restent « Queued » | `kubectl -n arc-systems logs deploy/arc-gha-rs-controller`, `kubectl -n arc-runners get pods` |
+| Le build échoue sur BuildKit | `kubectl -n buildkit logs deploy/buildkitd` |
+| `ImagePullBackOff` | Le build est-il terminé ? `cat /etc/rancher/k3s/registries.yaml`, `curl -u ci:... https://registry.<domaine>/v2/_catalog` |
+| La preview n'apparaît pas | Le label `preview` est-il sur la PR ? `kubectl -n argocd logs deploy/argocd-applicationset-controller` |
+| Pas de commentaire dans la PR | `kubectl -n argocd logs deploy/argocd-notifications-controller` |
+| Sauvegarde en échec, bucket « Unavailable » | `velero backup-location get`, `velero backup describe <nom> --details`, `kubectl -n velero logs deploy/velero` |
+| La route ne répond pas | `kubectl get gateway,httproute -A` (regarde les conditions `Accepted`/`Programmed`) |
+
+| Renovate n'ouvre pas de PR | `kubectl -n renovate get jobs`, `kubectl -n renovate logs job/<dernier-job>` ; lancer un passage à la main : `kubectl -n renovate create job --from=cronjob/renovate renovate-manuel` |
+
+Les versions sont **figées** : `targetRevision` des Applications de `infra/platform/`, tags d'images, actions des workflows. **Renovate** (GitHub App `[@ github_app_prefix @]-renovate`, CronJob toutes les 6 h, config dans `renovate.json`) propose les mises à jour en PR ; les versions majeures de l'infra attendent une validation dans l'issue *Dependency Dashboard*. Renovate suit aussi les versions en tête des scripts d'install (commentaires `# renovate:`, mises à jour dans la même PR que l'Application correspondante), cosign dans l'action `scan-and-sign` (limité à v2) et l'image de base `node` épinglée par digest (chaque correctif de sécurité donne une PR, donc une image reconstruite). **k3s** : Renovate met à jour, dans une même PR (groupe `k3s`), `K3S_VERSION` de `bootstrap.sh` (installations neuves) et la `version` du Plan `infra/13-system-upgrade/plan-k3s.yaml`. Au merge, Argo CD applique le Plan et system-upgrade-controller lance un Job qui remplace le binaire k3s du nœud puis redémarre le service (le nœud est « cordonné » pendant l'opération, les pods continuent de tourner). Avant de merger : une version mineure à la fois, et une sauvegarde Velero récente. Suivi : `kubectl -n system-upgrade get plans,jobs`, `kubectl get nodes` (colonne VERSION).
+
+## 7. Pour aller plus loin
+
+- **Secrets centralisés** : OpenBao + External Secrets Operator (étape suivante après Sealed Secrets).
+- **Traces** : OpenTelemetry dans l'app + VictoriaTraces.
+- **Base de données par preview** : CloudNativePG.
+- **Sécurité de la supply chain** : scan des images (Trivy), signature (cosign), politiques d'admission (Kyverno).
+
+## 8. Sécurité de la supply chain
+
+1. **Scan** : après chaque build (PR et main), Trivy publie les vulnérabilités HIGH/CRITICAL dans le résumé du job et **fait échouer le job** si une CRITICAL a un correctif. Le label `preview` et le tag de prod ne sont posés qu'après.
+2. **Rescan quotidien** : le workflow *Scan de l'image de prod* rescanne chaque jour l'image déployée (une CVE peut être publiée après le build) et ouvre une issue `vulnerabilites` si des HIGH/CRITICAL corrigeables apparaissent ; elle se ferme quand l'image est à nouveau propre.
+3. **Signature** : cosign v2 signe l'image par digest avec la clé du projet (secrets `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD`). La signature est stockée dans Zot à côté de l'image (tags `sha256-*.sig`, conservés par la rétention), sans journal de transparence public (dépôt privé). Clé publique : `infra/12-kyverno/cosign.pub`.
+
+Vérifier une signature :
+
+```bash
+cosign verify --key infra/12-kyverno/cosign.pub --insecure-ignore-tlog registry.[@ domain @]/demo-app:<tag>
+```
+
+**Vérification à l'admission (Kyverno) : retirée faute de mémoire.** Testée le 2026-11-08 (`ImageValidatingPolicy` avec la clé ci-dessus) : sur ce VPS de 8 Go déjà chargé, Kyverno et ses ~20 CRDs ont saturé la mémoire (pas de swap → thrashing, API Kubernetes en timeout). À réactiver avec plus de RAM (16 Go) : `git revert` du commit de retrait.
+
+Faire tourner la clé : `cosign generate-key-pair`, puis mettre à jour les deux secrets GitHub et `cosign.pub` dans la même PR.
+
+## 9. Isolation des environnements
+
+Le chart `chart/app` pose deux garde-fous dans chaque namespace (prod et previews) :
+
+- **NetworkPolicy deny-all** (`templates/networkpolicy.yaml`, appliquée par le contrôleur réseau intégré à k3s) : en entrée, seuls Traefik (port 3000) et vmagent (port 9091, métriques) sont acceptés ; en sortie, seul le DNS est autorisé. Une app compromise ne peut joindre ni le registry, ni Argo CD, ni une autre preview, ni Internet. Si l'app doit un jour appeler un service (base de données, API externe), il faut ajouter une règle `egress`.
+- **Quotas des previews** (`templates/resourcequota.yaml`, désactivés en prod) : plafond par namespace (512 Mi de limites mémoire, 500m CPU demandés, 10 pods), aucun volume persistant, aucun Service `LoadBalancer`/`NodePort` (une preview ne peut pas ouvrir de port sur l'IP du VPS), et un `LimitRange` qui donne des valeurs par défaut aux conteneurs sans `resources` (et plafonne chacun à 256 Mi).
+
+Vérifier : `kubectl -n preview-pr-<N> describe resourcequota`, `kubectl -n production get networkpolicy`.
+
+## 10. Restaurer une sauvegarde (runbook)
+
+Velero sauvegarde chaque nuit (03:00 UTC, 30 jours de rétention) tous les objets et le contenu des volumes (Kopia), hors `buildkit` et `arc-runners`. Procédure **testée le 2026-11-08** sur ntfy : sauvegarde, restauration dans un namespace séparé, données identiques (empreintes SHA-256 de `cache.db`, utilisateurs et droits).
+
+**Tester sans risque** (restauration à côté de l'original) :
+
+```bash
+velero backup get
+velero restore create test --from-backup <sauvegarde> --include-namespaces ntfy \
+  --namespace-mappings ntfy:ntfy-restore \
+  --exclude-resources httproutes.gateway.networking.k8s.io,sealedsecrets.bitnami.com
+kubectl -n ntfy-restore get pods,pvc      # puis comparer les données
+kubectl delete namespace ntfy-restore
+```
+
+On exclut l'`HTTPRoute` (même nom d'hôte que l'original) et le `SealedSecret` (chiffré pour l'ancien namespace) ; le `Secret` déchiffré est restauré tel quel.
+
+**Restauration réelle** d'un namespace géré par Argo CD : Argo CD recréerait aussitôt un namespace vide (volume vide compris) et Velero ne remplace pas une ressource existante. Il faut donc suspendre la synchronisation automatique de `platform-root`, de l'Application concernée et de `infra-secrets` (si le namespace contient un SealedSecret), restaurer, puis réactiver :
+
+```bash
+for a in platform-root ntfy infra-secrets; do
+  kubectl -n argocd patch app $a --type json -p '[{"op":"remove","path":"/spec/syncPolicy/automated"}]'
+done
+kubectl delete namespace ntfy                       # simulation de sinistre
+velero restore create --from-backup <sauvegarde> --include-namespaces ntfy --wait
+kubectl -n argocd patch app platform-root --type merge \
+  -p '{"spec":{"syncPolicy":{"automated":{"prune":false,"selfHeal":true}}}}'
+# platform-root resynchronise les autres Applications et leur rend leur synchronisation automatique
+```
+
+Reconstruction complète du VPS : scripts `00` à `08` (Sealed Secrets **avec la clé privée sauvegardée**), puis `velero restore create --from-backup <sauvegarde>` pour les données des volumes.

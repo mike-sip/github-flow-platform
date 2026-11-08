@@ -1,0 +1,45 @@
+# Deux émetteurs Let's Encrypt validés par DNS-01 via l'API OVH.
+# Commence avec letsencrypt-staging (pas de limite de quota), puis passe en prod.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    email: [@ acme_email @]
+    privateKeySecretRef:
+      name: letsencrypt-staging-account
+    solvers:
+      - dns01:
+          webhook:
+            groupName: acme.[@ domain @]
+            solverName: ovh
+            config:
+              endpoint: [@ ovh_endpoint @]
+              authenticationMethod: application
+              applicationKeyRef: { name: ovh-credentials, key: applicationKey }
+              applicationSecretRef: { name: ovh-credentials, key: applicationSecret }
+              applicationConsumerKeyRef: { name: ovh-credentials, key: consumerKey }
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: [@ acme_email @]
+    privateKeySecretRef:
+      name: letsencrypt-prod-account
+    solvers:
+      - dns01:
+          webhook:
+            groupName: acme.[@ domain @]
+            solverName: ovh
+            config:
+              endpoint: [@ ovh_endpoint @]
+              authenticationMethod: application
+              applicationKeyRef: { name: ovh-credentials, key: applicationKey }
+              applicationSecretRef: { name: ovh-credentials, key: applicationSecret }
+              applicationConsumerKeyRef: { name: ovh-credentials, key: consumerKey }

@@ -1,0 +1,98 @@
+# main : tests -> build -> mise à jour du tag de prod dans Git -> Argo CD synchronise
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "infra/**"
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: registry.[@ domain @]
+  IMAGE: registry.[@ domain @]/demo-app
+
+jobs:
+  test:
+    uses: ./.github/workflows/_test.yml
+
+  build-and-deploy:
+    needs: test
+    runs-on: arc-runners
+    permissions:
+      contents: read
+    steps:
+      # Token de la GitHub App "release" : elle seule a le droit de contourner
+      # le ruleset de main (PR obligatoire) pour y pousser le tag de prod.
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0 # historique complet : comparer les commits avant de mettre à jour le tag
+
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver: remote
+          endpoint: tcp://buildkitd.buildkit.svc.cluster.local:1234
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: app
+          push: true
+          tags: ${{ env.IMAGE }}:main-${{ github.sha }}
+
+      # Une image vulnérable (CRITICAL corrigeable) ou non signée n'atteint pas la prod :
+      # le tag de prod n'est mis à jour qu'après ce contrôle.
+      - uses: ./.github/actions/scan-and-sign
+        with:
+          image: ${{ env.IMAGE }}
+          digest: ${{ steps.build.outputs.digest }}
+          registry-username: ${{ secrets.REGISTRY_USERNAME }}
+          registry-password: ${{ secrets.REGISTRY_PASSWORD }}
+          cosign-private-key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          cosign-password: ${{ secrets.COSIGN_PASSWORD }}
+
+      # GitOps : la CI ne parle jamais au cluster, elle modifie Git.
+      # Un push fait avec un token d'App redéclencherait ce workflow : "[skip ci]"
+      # dans le message de commit évite la boucle.
+      # On repart du DERNIER main avant de modifier le tag : deux releases proches
+      # modifient la même ligne, un "pull --rebase" entrerait en conflit.
+      - name: Mettre à jour le tag de production
+        env:
+          BOT: ${{ steps.app-token.outputs.app-slug }}[bot]
+        run: |
+          git config user.name "$BOT"
+          git config user.email "$BOT@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch -q origin main
+            git checkout -q -B prod-tag origin/main
+            # Ne jamais revenir en arrière : si main a déjà avancé au-delà de ce commit
+            # avec une release plus récente, on la laisse.
+            current=$(sed -nE 's/^\s*tag:\s*main-(\S+)\s*$/\1/p' chart/app/values-prod.yaml)
+            if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$current" 2>/dev/null; then
+              echo "La prod déploie déjà ${current::7}, plus récent que ${GITHUB_SHA::7} : rien à faire."
+              exit 0
+            fi
+            sed -i -E "s|^(\s*tag:).*|\1 main-${GITHUB_SHA}|" chart/app/values-prod.yaml
+            git diff --quiet && { echo "Tag déjà à jour."; exit 0; }
+            git commit -qam "chore(prod): déploie main-${GITHUB_SHA::7} [skip ci]"
+            git push origin HEAD:main && exit 0
+            echo "Push refusé (main a bougé), nouvelle tentative…"; sleep 5
+          done
+          exit 1

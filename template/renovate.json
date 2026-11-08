@@ -1,0 +1,105 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "timezone": "Europe/Paris",
+  "labels": ["dependencies"],
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "argocd": {
+    "managerFilePatterns": ["/^infra/platform/.+\\.yaml$/"]
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^infra/[0-9]{2}-[^/]+/.+\\.yaml$/"]
+  },
+  "helm-values": {
+    "managerFilePatterns": ["/^infra/[0-9]{2}-[^/]+/values\\.yaml$/"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions en tête des scripts d'install (annotées par un commentaire « # renovate: »)",
+      "managerFilePatterns": ["/^infra/.+\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)( registryUrl=(?<registryUrl>\\S+))?( versioning=(?<versioning>\\S+))?\\n[A-Z0-9_]+=\"\\$\\{[A-Z0-9_]+:-(?<currentValue>[^}]+)\\}\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "cosign installé à la main dans l'action scan-and-sign",
+      "managerFilePatterns": ["/^\\.github/actions/scan-and-sign/action\\.yml$/"],
+      "matchStrings": ["COSIGN_VERSION: (?<currentValue>v\\S+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "sigstore/cosign"
+    },
+    {
+      "customType": "regex",
+      "description": "Champs YAML annotés par un commentaire « # renovate: » (ex. version du Plan k3s)",
+      "managerFilePatterns": ["/^infra/.+\\.yaml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)( versioning=(?<versioning>\\S+))?\\n\\s*[a-zA-Z0-9_]+: \"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Manifestes de system-upgrade-controller référencés par URL de release",
+      "managerFilePatterns": ["/^infra/13-system-upgrade/kustomization\\.yaml$/"],
+      "matchStrings": ["rancher/system-upgrade-controller/releases/download/(?<currentValue>v[^/]+)/"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "rancher/system-upgrade-controller"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Infra : les montées de version majeures attendent une validation dans le Dependency Dashboard",
+      "matchManagers": ["argocd", "kubernetes", "helm-values", "custom.regex"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "cosign v3 change le format des signatures : rester sur v2",
+      "matchPackageNames": ["sigstore/cosign"],
+      "allowedVersions": "<3"
+    },
+    {
+      "description": "Le dépôt sealed-secrets publie aussi des tags helm-v* : ne garder que ceux du contrôleur/kubeseal",
+      "matchPackageNames": ["bitnami-labs/sealed-secrets"],
+      "extractVersion": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "description": "Image de base épinglée par digest : chaque correctif de sécurité de node:24-alpine donne une PR, donc une image reconstruite",
+      "matchManagers": ["dockerfile"],
+      "pinDigests": true
+    },
+    {
+      "description": "Velero (chart, image, plugin S3, CLI) doit rester cohérent : une seule PR",
+      "matchPackageNames": ["velero", "velero/velero", "velero/velero-plugin-for-aws", "vmware-tanzu/velero"],
+      "groupName": "velero"
+    },
+    {
+      "description": "Contrôleur et scale set ARC : toujours la même version",
+      "matchPackageNames": ["/gha-runner-scale-set/"],
+      "groupName": "ARC"
+    },
+    {
+      "description": "cert-manager et son webhook OVH ensemble",
+      "matchPackageNames": ["cert-manager", "cert-manager-webhook-ovh"],
+      "groupName": "cert-manager"
+    },
+    {
+      "description": "Sealed Secrets : chart et kubeseal ensemble",
+      "matchPackageNames": ["sealed-secrets", "bitnami-labs/sealed-secrets"],
+      "groupName": "sealed-secrets"
+    },
+    {
+      "description": "k3s : version d'installation (bootstrap.sh) et Plan de mise à jour du cluster dans la même PR",
+      "matchPackageNames": ["k3s-io/k3s"],
+      "groupName": "k3s"
+    },
+    {
+      "description": "GitHub Actions : mises à jour mineures et correctifs regroupés",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "GitHub Actions (mineures)"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Étape 1 — cert-manager + webhook OVH (challenges DNS-01 -> certificats wildcard).
+#
+# Prérequis : clés API OVH créées sur https://eu.api.ovh.com/createToken/
+# avec les droits GET/POST/PUT/DELETE sur /domain/zone/*
+#
+#   export OVH_APPLICATION_KEY=... OVH_APPLICATION_SECRET=... OVH_CONSUMER_KEY=...
+#   ./infra/01-cert-manager/install.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# Versions figées (validées le 2026-11-07). Pour mettre à jour : change la valeur,
+# relance le script, vérifie, puis commite. Surcharge possible par variable d'env.
+# renovate: datasource=helm depName=cert-manager registryUrl=https://charts.jetstack.io
+CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.21.3}"
+# renovate: datasource=helm depName=cert-manager-webhook-ovh registryUrl=https://aureq.github.io/cert-manager-webhook-ovh/
+OVH_WEBHOOK_VERSION="${OVH_WEBHOOK_VERSION:-0.9.19}"
+
+# Une fois l'app of apps en place (infra/platform/), Argo CD gère ces composants :
+# le script ne sert plus qu'au premier démarrage du cluster.
+argo_manages() { kubectl -n argocd get application "$1" >/dev/null 2>&1; }
+
+echo "==> cert-manager"
+if argo_manages cert-manager; then
+  echo "    géré par Argo CD (infra/platform/cert-manager.yaml) : pas de helm upgrade"
+else
+  helm repo add jetstack https://charts.jetstack.io --force-update
+  helm upgrade --install cert-manager jetstack/cert-manager \
+    --namespace cert-manager --create-namespace \
+    --version "$CERT_MANAGER_VERSION" \
+    --set crds.enabled=true \
+    --wait
+fi
+
+echo "==> Secret des clés API OVH"
+if kubectl -n cert-manager get sealedsecret ovh-credentials >/dev/null 2>&1; then
+  echo "    géré par Sealed Secrets (infra/secrets/) : rien à faire"
+else
+  : "${OVH_APPLICATION_KEY:?Variable OVH_APPLICATION_KEY manquante}"
+  : "${OVH_APPLICATION_SECRET:?Variable OVH_APPLICATION_SECRET manquante}"
+  : "${OVH_CONSUMER_KEY:?Variable OVH_CONSUMER_KEY manquante}"
+  kubectl -n cert-manager create secret generic ovh-credentials \
+    --from-literal=applicationKey="$OVH_APPLICATION_KEY" \
+    --from-literal=applicationSecret="$OVH_APPLICATION_SECRET" \
+    --from-literal=consumerKey="$OVH_CONSUMER_KEY" \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+
+echo "==> Webhook OVH + ClusterIssuers"
+if argo_manages cert-manager-webhook-ovh; then
+  echo "    géré par Argo CD (infra/platform/cert-manager-webhook-ovh.yaml) : rien à faire"
+else
+  helm repo add cert-manager-webhook-ovh https://aureq.github.io/cert-manager-webhook-ovh/ --force-update
+  helm upgrade --install cert-manager-webhook-ovh cert-manager-webhook-ovh/cert-manager-webhook-ovh \
+    --namespace cert-manager \
+    --version "$OVH_WEBHOOK_VERSION" \
+    --set groupName=acme.[@ domain @] \
+    --wait
+  kubectl apply -f rbac-ovh-secret.yaml
+  kubectl apply -f cluster-issuers.yaml
+fi
+
+kubectl get clusterissuer
+echo
+echo "✅ cert-manager prêt. Étape suivante : infra/02-gateway/install.sh"

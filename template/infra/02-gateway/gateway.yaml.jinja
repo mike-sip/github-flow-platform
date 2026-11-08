@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway
+---
+# Un seul certificat couvre tout :
+#   *.[@ domain @]          -> app, argocd, argocd-appset, registry
+#   *.[@ preview_subdomain @].[@ domain @]  -> pr-1.preview..., pr-2.preview...
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: wildcard
+  namespace: gateway
+spec:
+  secretName: wildcard-tls
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-prod # mets letsencrypt-staging pour tes premiers essais
+  dnsNames:
+    - "[@ domain @]"
+    - "*.[@ domain @]"
+    - "*.[@ preview_subdomain @].[@ domain @]"
+---
+# Point d'entrée unique du cluster. Avec Traefik, le port d'un listener doit
+# correspondre au port d'un entrypoint : 8000 = web (exposé en 80), 8443 = websecure (443).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: main
+  namespace: gateway
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 8000
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 8443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: wildcard-tls
+      allowedRoutes:
+        namespaces:
+          from: All
+---
+# Redirection HTTP -> HTTPS pour tous les hôtes
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https
+  namespace: gateway
+spec:
+  parentRefs:
+    - name: main
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

@@ -1,0 +1,106 @@
+# Tableau de bord de la demo app : versions, trafic, erreurs, latence, mémoire.
+# Une ligne par environnement (production, preview-pr-N).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-demo-app
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  demo-app.json: |
+    {
+      "uid": "demo-app",
+      "title": "Demo app (prod et previews)",
+      "tags": ["demo-app"],
+      "timezone": "browser",
+      "refresh": "30s",
+      "schemaVersion": 39,
+      "time": { "from": "now-6h", "to": "now" },
+      "templating": {
+        "list": [
+          {
+            "name": "namespace",
+            "label": "Environnement",
+            "type": "query",
+            "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+            "query": { "query": "label_values(app_info, namespace)", "refId": "ns" },
+            "definition": "label_values(app_info, namespace)",
+            "refresh": 2,
+            "multi": true,
+            "includeAll": true,
+            "current": { "text": "All", "value": "$__all" },
+            "sort": 1
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1, "type": "table", "title": "Versions déployées",
+          "gridPos": { "x": 0, "y": 0, "w": 24, "h": 5 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "targets": [
+            { "refId": "A", "expr": "count by (namespace, environment, version, pr_number) (app_info{namespace=~\"$namespace\"})", "format": "table", "instant": true }
+          ],
+          "transformations": [
+            { "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "namespace": "Namespace", "environment": "Environnement", "version": "Version", "pr_number": "PR", "Value": "Pods" } } }
+          ]
+        },
+        {
+          "id": 2, "type": "timeseries", "title": "Requêtes par seconde (hors sondes /healthz)",
+          "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+          "targets": [
+            { "refId": "A", "expr": "sum by (namespace) (rate(http_requests_total{namespace=~\"$namespace\", route!=\"/healthz\"}[5m]))", "legendFormat": "{{namespace}}" }
+          ]
+        },
+        {
+          "id": 3, "type": "timeseries", "title": "Taux d'erreurs 5xx",
+          "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0 }, "overrides": [] },
+          "targets": [
+            { "refId": "A", "expr": "sum by (namespace) (rate(http_requests_total{namespace=~\"$namespace\", route!=\"/healthz\", status=~\"5..\"}[5m])) / sum by (namespace) (rate(http_requests_total{namespace=~\"$namespace\", route!=\"/healthz\"}[5m]))", "legendFormat": "{{namespace}}" }
+          ]
+        },
+        {
+          "id": 4, "type": "timeseries", "title": "Latence (p50 / p95)",
+          "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+          "targets": [
+            { "refId": "A", "expr": "histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{namespace=~\"$namespace\", route!=\"/healthz\"}[5m])))", "legendFormat": "p95 {{namespace}}" },
+            { "refId": "B", "expr": "histogram_quantile(0.5, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{namespace=~\"$namespace\", route!=\"/healthz\"}[5m])))", "legendFormat": "p50 {{namespace}}" }
+          ]
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Requêtes par route et statut",
+          "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+          "targets": [
+            { "refId": "A", "expr": "sum by (namespace, route, status) (rate(http_requests_total{namespace=~\"$namespace\"}[5m]))", "legendFormat": "{{namespace}} {{route}} {{status}}" }
+          ]
+        },
+        {
+          "id": 6, "type": "timeseries", "title": "Mémoire par pod",
+          "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+          "targets": [
+            { "refId": "A", "expr": "process_resident_memory_bytes{namespace=~\"$namespace\", job=\"demo-app\"}", "legendFormat": "RSS {{pod}}" },
+            { "refId": "B", "expr": "nodejs_heap_used_bytes{namespace=~\"$namespace\", job=\"demo-app\"}", "legendFormat": "heap {{pod}}" }
+          ]
+        },
+        {
+          "id": 7, "type": "timeseries", "title": "Redémarrages de pods",
+          "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+          "datasource": { "type": "prometheus", "uid": "VictoriaMetrics" },
+          "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+          "targets": [
+            { "refId": "A", "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"$namespace\", container=\"app\"}[1h]))", "legendFormat": "{{pod}}" }
+          ]
+        }
+      ]
+    }

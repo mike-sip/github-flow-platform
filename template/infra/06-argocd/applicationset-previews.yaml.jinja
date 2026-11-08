@@ -1,0 +1,60 @@
+# Une Application Argo CD par PR ouverte portant le label "preview".
+# PR fermée/mergée -> Application supprimée -> namespace et ressources supprimés.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: demo-app-previews
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: [@ github_owner @]
+          repo: [@ github_repo @]
+          appSecretName: github-app-repo-creds
+          labels:
+            - preview
+        # Le webhook GitHub déclenche la création instantanément ; ceci est un filet de sécurité.
+        requeueAfterSeconds: 300
+  template:
+    metadata:
+      name: "preview-pr-{{.number}}"
+      annotations:
+        preview.lab/url: "https://pr-{{.number}}.[@ preview_subdomain @].[@ domain @]"
+        notifications.argoproj.io/subscribe.on-preview-deployed.github: ""
+        notifications.argoproj.io/subscribe.on-preview-failed.github: ""
+      finalizers:
+        # Supprime les ressources (dont le namespace) quand l'Application disparaît
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: previews
+      source:
+        repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+        targetRevision: "{{.head_sha}}"
+        path: chart/app
+        helm:
+          parameters:
+            - name: image.tag
+              value: "pr-{{.number}}-{{.head_sha}}"
+            - name: host
+              value: "pr-{{.number}}.[@ preview_subdomain @].[@ domain @]"
+            - name: prNumber
+              value: "{{.number}}"
+              forceString: true
+            - name: createNamespace
+              value: "true"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "preview-pr-{{.number}}"
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          limit: 5
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 3m

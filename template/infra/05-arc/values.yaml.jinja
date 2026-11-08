@@ -1,0 +1,30 @@
+# Runner scale set ARC : les jobs "runs-on: arc-runners" s'exécutent dans des pods
+# éphémères (un pod par job, détruit à la fin).
+githubConfigUrl: https://github.com/[@ github_owner @]/[@ github_repo @]
+githubConfigSecret: arc-github-app
+runnerScaleSetName: arc-runners
+
+# 0 = aucun pod au repos (économise la RAM, ~15 s de démarrage par job)
+minRunners: 0
+# 1 seul job à la fois : 3 builds parallèles saturent la mémoire du VPS (8 Go)
+maxRunners: 1
+
+# Pas de containerMode : les images sont construites par BuildKit (infra/04-buildkit)
+template:
+  spec:
+    containers:
+      - name: runner
+        image: ghcr.io/actions/actions-runner:latest
+        command: ["/home/runner/run.sh"]
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            memory: 2Gi
+
+# ServiceAccount du contrôleur, indiqué explicitement : sinon le chart le cherche
+# avec "lookup", ce qu'Argo CD (qui rend le chart sans accès au cluster) ne sait pas faire.
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller

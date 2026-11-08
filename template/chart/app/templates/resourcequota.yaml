@@ -1,0 +1,35 @@
+{{- if .Values.resourceQuota.enabled }}
+{{- $q := .Values.resourceQuota }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "demo-app.name" . }}-quota
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+spec:
+  hard:
+    limits.memory: {{ $q.memory }}
+    requests.cpu: {{ $q.cpu | quote }}
+    pods: {{ $q.pods | quote }}
+    persistentvolumeclaims: {{ $q.persistentVolumeClaims | quote }}
+    services.loadbalancers: {{ $q.loadBalancers | quote }}
+    services.nodeports: {{ $q.nodePorts | quote }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ include "demo-app.name" . }}-limits
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        {{- toYaml $q.limitRange.defaultRequest | nindent 8 }}
+      default:
+        {{- toYaml $q.limitRange.default | nindent 8 }}
+      max:
+        {{- toYaml $q.limitRange.max | nindent 8 }}
+{{- end }}

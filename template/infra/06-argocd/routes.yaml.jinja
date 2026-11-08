@@ -1,0 +1,40 @@
+# UI / API Argo CD + webhook "push" (rafraîchit les apps quand main bouge)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-server
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: main
+      namespace: gateway
+      sectionName: https
+  hostnames:
+    - "argocd.[@ domain @]"
+  rules:
+    - backendRefs:
+        - name: argocd-server
+          port: 80
+---
+# Webhook "pull_request" du contrôleur ApplicationSet (création instantanée des previews).
+# Seul le chemin /api/webhook est exposé.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: argocd-applicationset-webhook
+  namespace: argocd
+spec:
+  parentRefs:
+    - name: main
+      namespace: gateway
+      sectionName: https
+  hostnames:
+    - "argocd-appset.[@ domain @]"
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /api/webhook
+      backendRefs:
+        - name: argocd-applicationset-controller
+          port: 7000

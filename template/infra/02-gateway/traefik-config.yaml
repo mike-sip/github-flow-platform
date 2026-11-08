@@ -1,0 +1,17 @@
+# Configure le Traefik fourni par k3s : active le provider Gateway API.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesGateway:
+        enabled: true
+    gatewayClass:
+      enabled: true
+      name: traefik
+    # On déclare notre propre Gateway (gateway.yaml), pas celle du chart
+    gateway:
+      enabled: false

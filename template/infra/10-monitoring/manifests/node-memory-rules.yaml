@@ -1,0 +1,35 @@
+# Alertes mémoire du nœud, calibrées sur l'incident du 2026-11-08 (Kyverno) :
+# la mémoire disponible est descendue à 12,5 % et la pression mémoire (PSI "full",
+# part du temps où les processus sont bloqués faute de mémoire) à 22 %, alors que
+# la règle par défaut NodeMemoryHighUtilization (> 90 % utilisé) n'a pas sonné.
+# En temps normal : ~30 % disponible, PSI full < 1 %.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: node-memory
+  namespace: monitoring
+spec:
+  groups:
+    - name: node-memory
+      rules:
+        - alert: NodeMemoryLow
+          expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.20
+          for: 10m
+          labels: { severity: warning, namespace: kube-system }
+          annotations:
+            summary: "Mémoire disponible du VPS sous 20 % ({{ $value | humanizePercentage }})"
+            description: "Le nœud {{ $labels.instance }} manque de marge : éviter d'ajouter des composants, regarder les plus gros consommateurs dans Grafana (Kubernetes / Views / Global)."
+        - alert: NodeMemoryCritical
+          expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+          for: 5m
+          labels: { severity: critical, namespace: kube-system }
+          annotations:
+            summary: "Mémoire disponible du VPS sous 10 % ({{ $value | humanizePercentage }})"
+            description: "Risque imminent d'OOM et de thrashing (pas de swap). Arrêter le dernier composant ajouté ou réduire ses ressources."
+        - alert: NodeMemoryPressure
+          expr: rate(node_pressure_memory_stalled_seconds_total[5m]) > 0.05
+          for: 5m
+          labels: { severity: critical, namespace: kube-system }
+          annotations:
+            summary: "Pression mémoire sur le VPS : processus bloqués {{ $value | humanizePercentage }} du temps"
+            description: "Le noyau évince et relit la mémoire en boucle (thrashing) : l'API Kubernetes et les applications ralentissent. Libérer de la mémoire au plus vite."

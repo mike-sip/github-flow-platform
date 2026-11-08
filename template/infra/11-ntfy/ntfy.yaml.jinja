@@ -1,0 +1,105 @@
+# ntfy : serveur de notifications push (https://ntfy.[@ domain @]), abonné depuis l'app
+# mobile ntfy. Alertmanager y publie les alertes du cluster sur le topic "alertes".
+# Utilisateurs, droits et token : SealedSecret ntfy/ntfy-auth (déclaratifs, rien à la main).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ntfy
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ntfy-data
+  namespace: ntfy
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ntfy
+  namespace: ntfy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # volume RWO
+  selector:
+    matchLabels: { app: ntfy }
+  template:
+    metadata:
+      labels: { app: ntfy }
+    spec:
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: ntfy
+          image: binwiederhier/ntfy:v2.37.2
+          args: ["serve"]
+          env:
+            - { name: NTFY_BASE_URL, value: "https://ntfy.[@ domain @]" }
+            - { name: NTFY_LISTEN_HTTP, value: ":8080" }
+            - { name: NTFY_BEHIND_PROXY, value: "true" }
+            - { name: NTFY_CACHE_FILE, value: /var/lib/ntfy/cache.db }
+            - { name: NTFY_CACHE_DURATION, value: 72h }
+            - { name: NTFY_AUTH_FILE, value: /var/lib/ntfy/user.db }
+            # Personne ne lit ni ne publie sans être authentifié
+            - { name: NTFY_AUTH_DEFAULT_ACCESS, value: deny-all }
+            - { name: NTFY_ENABLE_LOGIN, value: "true" }
+            # iOS : relais via ntfy.sh pour réveiller l'app (seul un identifiant de
+            # message est transmis, jamais le contenu)
+            - { name: NTFY_UPSTREAM_BASE_URL, value: "https://ntfy.sh" }
+            - name: NTFY_AUTH_USERS
+              valueFrom: { secretKeyRef: { name: ntfy-auth, key: NTFY_AUTH_USERS } }
+            - name: NTFY_AUTH_ACCESS
+              valueFrom: { secretKeyRef: { name: ntfy-auth, key: NTFY_AUTH_ACCESS } }
+            - name: NTFY_AUTH_TOKENS
+              valueFrom: { secretKeyRef: { name: ntfy-auth, key: NTFY_AUTH_TOKENS } }
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /v1/health, port: http }
+          livenessProbe:
+            httpGet: { path: /v1/health, port: http }
+            initialDelaySeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/ntfy }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: ntfy-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ntfy
+  namespace: ntfy
+spec:
+  selector: { app: ntfy }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ntfy
+  namespace: ntfy
+spec:
+  parentRefs:
+    - { name: main, namespace: gateway, sectionName: https }
+  hostnames:
+    - ntfy.[@ domain @]
+  rules:
+    - backendRefs:
+        - { name: ntfy, port: 80 }

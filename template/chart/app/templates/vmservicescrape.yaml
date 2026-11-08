@@ -1,0 +1,19 @@
+{{- if .Values.metrics.enabled }}
+# vmagent (infra/10-monitoring) collecte /metrics de chaque environnement :
+# la prod comme chaque preview, sans configuration supplémentaire.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ include "demo-app.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "demo-app.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "demo-app.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+{{- end }}

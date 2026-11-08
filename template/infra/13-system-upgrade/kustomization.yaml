@@ -1,0 +1,21 @@
+# system-upgrade-controller (Rancher) : met à jour k3s depuis le cluster lui-même.
+# Le Plan (plan-k3s.yaml) fixe la version voulue ; quand elle change dans Git
+# (PR Renovate), Argo CD applique le Plan et le controller lance un Job qui
+# remplace le binaire k3s sur le nœud puis redémarre le service.
+# Les pods continuent de tourner pendant le redémarrage de k3s (containerd reste actif).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Manifestes officiels de la release (la version est suivie par Renovate)
+  - https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.0/crd.yaml
+  - https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.0/system-upgrade-controller.yaml
+  - plan-k3s.yaml
+patches:
+  # Le manifeste officiel ne déclare aucune ressource : sur 8 Go, tout pod a une limite
+  - target: { kind: Deployment, name: system-upgrade-controller }
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: { cpu: 10m, memory: 32Mi }
+          limits: { memory: 128Mi }

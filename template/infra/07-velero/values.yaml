@@ -1,0 +1,80 @@
+# Velero : sauvegarde des objets Kubernetes + contenu des volumes vers OVH Object Storage (S3).
+# Le bucket, la région et l'endpoint sont passés par install.sh (--set).
+image:
+  repository: velero/velero
+  tag: v1.18.4
+
+# Plugin "aws" = n'importe quel stockage compatible S3 (v1.14.x <-> Velero v1.18.x)
+initContainers:
+  - name: velero-plugin-for-aws
+    image: velero/velero-plugin-for-aws:v1.14.4
+    imagePullPolicy: IfNotPresent
+    volumeMounts:
+      - mountPath: /target
+        name: plugins
+
+credentials:
+  useSecret: true
+  existingSecret: velero-s3 # créé par install.sh (clé "cloud", format fichier credentials AWS)
+
+configuration:
+  backupStorageLocation:
+    - name: default
+      provider: aws
+      default: true
+      bucket: "" # --set par install.sh
+      config:
+        region: "" # --set par install.sh
+        s3Url: "" # --set par install.sh
+        s3ForcePathStyle: "true"
+        # Le SDK AWS récent ajoute des checksums CRC32 que les S3 non-AWS ne gèrent
+        # pas tous : on les désactive pour OVH.
+        checksumAlgorithm: ""
+  # Contenu des volumes sauvegardé fichier par fichier (Kopia, chiffré et dédupliqué),
+  # car le stockage local-path de k3s ne sait pas faire de snapshots.
+  uploaderType: kopia
+  defaultVolumesToFsBackup: true
+
+snapshotsEnabled: false
+deployNodeAgent: true
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 512Mi }
+nodeAgent:
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 1Gi }
+
+# Politique de volumes : on ne sauvegarde pas les emptyDir (caches, fichiers
+# temporaires, plugins copiés au démarrage) qui sont recréés à chaque pod.
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: velero-volume-policy
+      namespace: velero
+    data:
+      policy.yaml: |
+        version: v1
+        volumePolicies:
+          - conditions:
+              volumeTypes: [emptyDir]
+            action:
+              type: skip
+
+schedules:
+  quotidien:
+    disabled: false
+    schedule: "0 3 * * *" # tous les jours à 03:00 UTC
+    useOwnerReferencesInBackup: false
+    template:
+      ttl: 720h # 30 jours de rétention
+      storageLocation: default
+      resourcePolicy:
+        kind: configmap
+        name: velero-volume-policy
+      excludedNamespaces:
+        - buildkit # cache de build : se reconstruit tout seul
+        - arc-runners # pods éphémères
+        - kube-node-lease

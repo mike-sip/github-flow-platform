@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Étape 7 — Velero : sauvegardes quotidiennes du cluster vers OVH Object Storage.
+#
+# Prérequis (OVH Public Cloud > Object Storage) :
+#  - un utilisateur S3 (clé d'accès + clé secrète) ;
+#  - un bucket privé "Standard - API S3", dans la région VELERO_REGION.
+#
+#   read -rp  "Access key : " VELERO_S3_ACCESS_KEY; export VELERO_S3_ACCESS_KEY
+#   read -rsp "Secret key : " VELERO_S3_SECRET_KEY; echo; export VELERO_S3_SECRET_KEY
+#   export VELERO_BUCKET=[@ backup_s3_bucket @] VELERO_REGION=[@ backup_s3_region @]   # optionnel (valeurs par défaut)
+#   ./infra/07-velero/install.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+
+VELERO_BUCKET="${VELERO_BUCKET:-[@ backup_s3_bucket @]}" # nom généré par OVH à la création
+VELERO_REGION="${VELERO_REGION:-[@ backup_s3_region @]}"
+VELERO_S3_URL="${VELERO_S3_URL:-https://s3.${VELERO_REGION}.io.cloud.ovh.net}"
+
+# renovate: datasource=helm depName=velero registryUrl=https://vmware-tanzu.github.io/helm-charts
+VELERO_CHART_VERSION="${VELERO_CHART_VERSION:-12.2.3}" # Velero v1.18.2
+# renovate: datasource=github-releases depName=vmware-tanzu/velero
+VELERO_CLI_VERSION="${VELERO_CLI_VERSION:-v1.18.4}"
+
+echo "==> CLI velero ${VELERO_CLI_VERSION}"
+# Le CLI est pratique mais pas indispensable : un échec de téléchargement
+# (GitHub renvoie parfois 503) ne bloque pas l'installation.
+if ! velero version --client-only 2>/dev/null | grep -q "$VELERO_CLI_VERSION"; then
+  tmp="$(mktemp -d)"
+  archive="velero-${VELERO_CLI_VERSION}-linux-amd64"
+  if curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "$tmp/cli.tar.gz" \
+      "https://github.com/vmware-tanzu/velero/releases/download/${VELERO_CLI_VERSION}/${archive}.tar.gz" \
+    && tar -xzf "$tmp/cli.tar.gz" -C "$tmp"; then
+    install -m 0755 "$tmp/${archive}/velero" /usr/local/bin/velero
+  else
+    echo "!! Téléchargement du CLI impossible pour l'instant : relance le script plus tard." >&2
+  fi
+  rm -rf "$tmp"
+fi
+
+echo "==> Secret des identifiants S3"
+kubectl create namespace velero --dry-run=client -o yaml | kubectl apply -f -
+if kubectl -n velero get sealedsecret velero-s3 >/dev/null 2>&1; then
+  echo "    géré par Sealed Secrets (infra/secrets/) : rien à faire"
+else
+  : "${VELERO_S3_ACCESS_KEY:?Variable VELERO_S3_ACCESS_KEY manquante}"
+  : "${VELERO_S3_SECRET_KEY:?Variable VELERO_S3_SECRET_KEY manquante}"
+  kubectl -n velero create secret generic velero-s3 \
+    --from-literal=cloud="$(printf '[default]\naws_access_key_id=%s\naws_secret_access_key=%s\n' \
+      "$VELERO_S3_ACCESS_KEY" "$VELERO_S3_SECRET_KEY")" \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+
+echo "==> Velero (bucket ${VELERO_BUCKET}, ${VELERO_S3_URL})"
+if kubectl -n argocd get application velero >/dev/null 2>&1; then
+  # Une fois l'app of apps en place, c'est Argo CD qui installe et met à jour
+  # (infra/platform/velero.yaml) : ce script ne sert plus qu'au premier démarrage.
+  echo "    géré par Argo CD (infra/platform/velero.yaml) : pas de helm upgrade"
+else
+  helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts --force-update
+  helm upgrade --install velero vmware-tanzu/velero \
+    --namespace velero \
+    --version "$VELERO_CHART_VERSION" \
+    -f values.yaml \
+    --set "configuration.backupStorageLocation[0].bucket=${VELERO_BUCKET}" \
+    --set "configuration.backupStorageLocation[0].config.region=${VELERO_REGION}" \
+    --set "configuration.backupStorageLocation[0].config.s3Url=${VELERO_S3_URL}" \
+    --wait
+fi
+
+echo "==> Vérification de l'accès au bucket"
+for _ in $(seq 1 24); do
+  phase="$(kubectl -n velero get backupstoragelocation default -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  [[ "$phase" == "Available" ]] && break
+  sleep 5
+done
+kubectl -n velero get backupstoragelocation
+if [[ "$phase" != "Available" ]]; then
+  echo "!! Bucket inaccessible. Diagnostic : kubectl -n velero logs deploy/velero | grep -i error" >&2
+  exit 1
+fi
+
+echo
+echo "Première sauvegarde manuelle :"
+echo "  velero backup create test-1 --from-schedule velero-quotidien --wait"
+echo
+echo "✅ Velero prêt (sauvegarde quotidienne à 03:00 UTC, rétention 30 jours)."

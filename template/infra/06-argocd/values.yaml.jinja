@@ -1,0 +1,111 @@
+# Argo CD — chart argo/argo-cd, géré par Argo CD lui-même (infra/platform/argocd.yaml).
+# Les secrets argocd-secret et argocd-notifications-secret viennent de Sealed Secrets
+# (infra/secrets/) ; au tout premier démarrage, install.sh les fait créer par le chart.
+global:
+  domain: argocd.[@ domain @]
+
+configs:
+  secret:
+    createSecret: false # fourni par le SealedSecret argocd/argocd-secret
+  params:
+    # TLS terminé par la Gateway Traefik
+    server.insecure: true
+
+  cm:
+    url: https://argocd.[@ domain @]
+    # Compte admin local désactivé : connexion uniquement via le SSO GitHub (Dex).
+    # Secours si le SSO casse : kubectl -n argocd patch cm argocd-cm -p '{"data":{"admin.enabled":"true"}}'
+    admin.enabled: false
+    # SSO "Se connecter avec GitHub" (OAuth App, callback : https://argocd.[@ domain @]/api/dex/callback)
+    dex.config: |
+      connectors:
+        - type: github
+          id: github
+          name: GitHub
+          config:
+            clientID: $dex-github:clientID
+            clientSecret: $dex-github:clientSecret
+            # Pour une organisation, restreins l'accès à ses membres :
+            # orgs:
+            #   - name: [@ github_owner @]
+
+  rbac:
+    # Aucun droit par défaut : se connecter avec GitHub ne suffit pas
+    policy.default: ""
+    scopes: "[groups, email]"
+    policy.csv: |
+      # Compte perso : ton email GitHub principal. Organisation : g, mon-org:mon-equipe, role:admin
+      g, [@ admin_email @], role:admin
+
+dex:
+  enabled: true
+
+notifications:
+  enabled: true
+  metrics:
+    enabled: true # collecté par vmagent (infra/10-monitoring/manifests)
+  argocdUrl: https://argocd.[@ domain @]
+
+  # GitHub App "[@ github_app_prefix @]-argocd" (IDs non sensibles ; la clé privée est dans le secret)
+  notifiers:
+    service.github: |
+      appID: [@ argocd_app_id or "A_RENSEIGNER" @]
+      installationID: [@ argocd_installation_id or "A_RENSEIGNER" @]
+      privateKey: $github-privateKey
+  secret:
+    create: false # fourni par le SealedSecret argocd/argocd-notifications-secret
+
+  templates:
+    template.preview-deployed: |
+      message: Preview {{.app.metadata.name}} déployée
+      github:
+        status:
+          state: success
+          label: argocd/preview
+          targetURL: '{{index .app.metadata.annotations "preview.lab/url"}}'
+        deployment:
+          state: success
+          environment: '{{.app.metadata.name}}'
+          environmentURL: '{{index .app.metadata.annotations "preview.lab/url"}}'
+          logURL: '{{.context.argocdUrl}}/applications/argocd/{{.app.metadata.name}}'
+          requiredContexts: []
+          autoMerge: false
+          transientEnvironment: true
+        pullRequestComment:
+          content: |
+            🚀 **Preview prête** : {{index .app.metadata.annotations "preview.lab/url"}}
+
+            Commit `{{.app.status.sync.revision}}` · [voir dans Argo CD]({{.context.argocdUrl}}/applications/argocd/{{.app.metadata.name}})
+
+    template.preview-failed: |
+      message: Échec du déploiement de {{.app.metadata.name}}
+      github:
+        status:
+          state: failure
+          label: argocd/preview
+          targetURL: '{{.context.argocdUrl}}/applications/argocd/{{.app.metadata.name}}'
+
+  triggers:
+    trigger.on-preview-deployed: |
+      - when: app.status.operationState != nil and app.status.operationState.phase in ['Succeeded'] and app.status.health.status == 'Healthy'
+        oncePer: app.status.sync.revision
+        send: [preview-deployed]
+    trigger.on-preview-failed: |
+      - when: app.status.operationState != nil and app.status.operationState.phase in ['Error', 'Failed']
+        oncePer: app.status.sync.revision
+        send: [preview-failed]
+
+# Métriques Prometheus des composants (services *-metrics), collectées par vmagent
+# via les VMServiceScrape de infra/10-monitoring/manifests/argocd.yaml.
+controller:
+  metrics:
+    enabled: true
+server:
+  metrics:
+    enabled: true
+repoServer:
+  metrics:
+    enabled: true
+applicationSet:
+  metrics:
+    enabled: true

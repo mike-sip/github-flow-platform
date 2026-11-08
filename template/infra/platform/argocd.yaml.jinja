@@ -1,0 +1,36 @@
+# Argo CD se gère lui-même : changer sa version ou sa config = une PR.
+# Si une mauvaise config le casse, on répare depuis le VPS :
+#   helm template argocd argo/argo-cd --version <v> -n argocd -f infra/06-argocd/values.yaml | kubectl apply --server-side -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  # Volontairement SANS finalizer : supprimer cette Application ne doit jamais
+  # supprimer Argo CD lui-même.
+spec:
+  project: platform
+  sources:
+    - repoURL: https://argoproj.github.io/argo-helm
+      chart: argo-cd
+      targetRevision: 10.15.0 # Argo CD v3.6.1
+      helm:
+        releaseName: argocd
+        valueFiles:
+          - $values/infra/06-argocd/values.yaml
+        valuesObject:
+          # Job (hook Helm) qui crée le mot de passe Redis au 1er démarrage : le secret existe déjà.
+          redisSecretInit:
+            enabled: false
+    - repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true

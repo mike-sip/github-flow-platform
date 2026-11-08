@@ -1,0 +1,118 @@
+# Template Copier de la plateforme GitHub Flow (previews par PR, GitOps, observabilité)
+#
+# Générer un dépôt :
+#   uvx copier copy --data-file stack.yaml gh:<owner>/github-flow-platform mon-depot
+# Récupérer les évolutions du template plus tard (depuis le dépôt généré) :
+#   uvx copier update
+#
+# Les questions ci-dessous forment le schéma de stack.yaml (voir stack.example.yaml).
+
+_min_copier_version: "9.4"
+_subdirectory: template
+_templates_suffix: .jinja
+_answers_file: .copier-answers.yml
+
+# Délimiteurs Jinja inhabituels : les fichiers contiennent déjà des {{ }} (Helm,
+# GitHub Actions, ApplicationSet, règles d'alerte) qui doivent rester intacts.
+_envops:
+  variable_start_string: "[@"
+  variable_end_string: "@]"
+  block_start_string: "[%"
+  block_end_string: "%]"
+  comment_start_string: "[#"
+  comment_end_string: "#]"
+  keep_trailing_newline: true
+
+# --- Domaine et TLS ---------------------------------------------------------
+
+domain:
+  type: str
+  help: "Domaine de base (ex. example.org). Sous-domaines créés : app, argocd, argocd-appset, grafana, ntfy, registry, et *.<previews>."
+  validator: "[% if not (domain | regex_search('^([a-z0-9-]+\\.)+[a-z]{2,}$')) %]Domaine invalide (minuscules, sans https://)[% endif %]"
+
+preview_subdomain:
+  type: str
+  default: preview
+  help: "Sous-domaine des previews : pr-<N>.<preview_subdomain>.<domain>"
+
+acme_email:
+  type: str
+  help: "Email du compte Let's Encrypt (avertissements d'expiration)."
+  validator: "[% if '@' not in acme_email %]Email invalide[% endif %]"
+
+dns_provider:
+  type: str
+  default: ovh
+  choices:
+    OVH: ovh
+  help: "Fournisseur DNS du domaine, pour le défi DNS-01 (certificat wildcard)."
+
+ovh_endpoint:
+  type: str
+  default: ovh-eu
+  choices: [ovh-eu, ovh-ca, ovh-us]
+  when: "[@ dns_provider == 'ovh' @]"
+  help: "Région de l'API OVH."
+
+# --- GitHub -----------------------------------------------------------------
+
+github_owner:
+  type: str
+  help: "Compte ou organisation GitHub qui héberge le dépôt."
+
+github_repo:
+  type: str
+  help: "Nom du dépôt GitHub généré."
+
+admin_github_login:
+  type: str
+  default: "[@ github_owner @]"
+  help: "Compte GitHub admis dans Grafana (SSO)."
+
+admin_email:
+  type: str
+  default: "[@ acme_email @]"
+  help: "Email principal du compte GitHub administrateur (rôle admin dans Argo CD via le SSO)."
+
+github_app_prefix:
+  type: str
+  default: "[@ github_repo @]"
+  help: "Préfixe des noms de GitHub Apps (<prefixe>-argocd, -arc, -release, -renovate)."
+
+argocd_app_id:
+  type: str
+  default: ""
+  help: "ID de la GitHub App Argo CD (non sensible). Vide : à renseigner après sa création."
+
+argocd_installation_id:
+  type: str
+  default: ""
+  help: "ID d'installation de la GitHub App Argo CD (non sensible)."
+
+# --- Serveur ----------------------------------------------------------------
+
+server_address:
+  type: str
+  default: ""
+  help: "IP ou nom du VPS (cité dans l'issue d'incident de la sonde externe). Vide si inconnu."
+
+ssh_user:
+  type: str
+  default: ubuntu
+  help: "Utilisateur SSH du VPS."
+
+# --- Sauvegardes (S3) -------------------------------------------------------
+
+backup_s3_endpoint:
+  type: str
+  default: "https://s3.gra.io.cloud.ovh.net"
+  help: "Endpoint S3 des sauvegardes Velero."
+
+backup_s3_region:
+  type: str
+  default: gra
+  help: "Région S3."
+
+backup_s3_bucket:
+  type: str
+  help: "Nom du bucket S3 (créé au préalable)."

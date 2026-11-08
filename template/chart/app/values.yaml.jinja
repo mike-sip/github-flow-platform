@@ -1,0 +1,61 @@
+# Valeurs par défaut = environnement de preview.
+# L'ApplicationSet Argo CD surcharge image.tag, host, prNumber pour chaque PR.
+
+replicaCount: 1
+
+image:
+  repository: registry.[@ domain @]/demo-app
+  tag: latest
+  pullPolicy: IfNotPresent
+
+environment: preview
+prNumber: ""
+
+# Nom d'hôte public (route Gateway API)
+host: demo.[@ preview_subdomain @].[@ domain @]
+
+# true : le chart crée le namespace. Quand Argo CD supprime l'Application
+# (PR fermée), le namespace est supprimé avec tout ce qu'il contient.
+createNamespace: false
+
+# Gateway partagée créée dans infra/02-gateway
+gateway:
+  name: main
+  namespace: gateway
+  sectionName: https
+
+# Garde-fou : une preview ne peut pas consommer tout le VPS (8 Go partagés avec
+# toute la plateforme). ResourceQuota = plafond du namespace ; LimitRange = valeurs
+# par défaut et maximum par conteneur, pour qu'un conteneur sans "resources"
+# reçoive quand même une limite au lieu d'être refusé (ou illimité).
+resourceQuota:
+  enabled: true
+  cpu: "500m"
+  memory: 512Mi
+  pods: "10"
+  # Une preview n'a besoin ni de stockage persistant ni d'exposition directe sur
+  # l'IP du VPS (ServiceLB) : tout passe par la Gateway.
+  persistentVolumeClaims: "0"
+  loadBalancers: "0"
+  nodePorts: "0"
+  limitRange:
+    defaultRequest: { cpu: 10m, memory: 32Mi }
+    default: { memory: 128Mi }
+    max: { memory: 256Mi }
+
+# Isolation réseau (deny-all + exceptions), voir templates/networkpolicy.yaml
+networkPolicy:
+  enabled: true
+  ingressNamespace: kube-system # Traefik (k3s)
+  monitoringNamespace: monitoring # vmagent
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+# Métriques Prometheus (port 9091) collectées par vmagent via un VMServiceScrape
+metrics:
+  enabled: true

@@ -1,0 +1,35 @@
+# Registre Zot + sa route HTTPS. Le htpasswd vient du SealedSecret registry/zot-secret.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: zot
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: platform
+  sources:
+    - repoURL: https://zotregistry.dev/helm-charts
+      chart: zot
+      targetRevision: 0.1.132 # zot v2.1.23
+      helm:
+        releaseName: zot
+        valueFiles:
+          - $values/infra/03-registry/values.yaml
+        # Le chart ne crée plus le Secret : il est fourni par Sealed Secrets.
+        # (en texte YAML : valuesObject supprimerait le null)
+        values: |
+          secretFiles: null
+    - repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+      targetRevision: main
+      ref: values
+      path: infra/03-registry
+      directory:
+        include: route.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: registry
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true

@@ -1,0 +1,83 @@
+# PR : tests -> build de l'image -> label "preview" (qui déclenche la preview Argo CD)
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: registry.[@ domain @]
+  IMAGE: registry.[@ domain @]/demo-app
+
+jobs:
+  test:
+    uses: ./.github/workflows/_test.yml
+
+  build:
+    needs: test
+    runs-on: arc-runners
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # BuildKit tourne dans le cluster (infra/04-buildkit) : pas de Docker-in-Docker
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver: remote
+          endpoint: tcp://buildkitd.buildkit.svc.cluster.local:1234
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      # IMPORTANT : on tague avec pull_request.head.sha (dernier commit de la branche),
+      # PAS github.sha (commit de merge temporaire). Argo CD déploie {{.head_sha}}.
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: app
+          push: true
+          tags: ${{ env.IMAGE }}:pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+
+      # Scan Trivy (bloquant sur les CRITICAL corrigeables) + signature cosign.
+      # Le label "preview" n'est ajouté qu'ensuite : une image vulnérable ou non
+      # signée n'est jamais déployée.
+      - uses: ./.github/actions/scan-and-sign
+        with:
+          image: ${{ env.IMAGE }}
+          digest: ${{ steps.build.outputs.digest }}
+          registry-username: ${{ secrets.REGISTRY_USERNAME }}
+          registry-password: ${{ secrets.REGISTRY_PASSWORD }}
+          cosign-private-key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          cosign-password: ${{ secrets.COSIGN_PASSWORD }}
+
+  enable-preview:
+    needs: build
+    runs-on: arc-runners
+    # Les PR venant de forks n'ont pas les droits d'écriture : on les ignore.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      # Le label n'est ajouté qu'après le premier build réussi : Argo CD ne tente
+      # donc pas de déployer une image qui n'existe pas encore.
+      - name: Ajouter le label preview
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const labels = context.payload.pull_request.labels.map((l) => l.name);
+            if (!labels.includes('preview')) {
+              await github.rest.issues.addLabels({
+                ...context.repo,
+                issue_number: context.payload.pull_request.number,
+                labels: ['preview'],
+              });
+            }

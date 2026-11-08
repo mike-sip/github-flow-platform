@@ -1,0 +1,13 @@
+node_modules/
+npm-debug.log*
+.DS_Store
+
+# Ne jamais commiter de secrets
+*.pem
+*.key
+*credentials*
+*.env
+
+# Exception : les SealedSecret sont chiffrés, ils DOIVENT être commités
+!infra/secrets/*.yaml
+!infra/08-sealed-secrets/pub-cert.pem

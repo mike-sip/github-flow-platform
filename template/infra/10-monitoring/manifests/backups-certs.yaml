@@ -1,0 +1,90 @@
+# Surveillance des sauvegardes (Velero) et des certificats (cert-manager) :
+# deux mécanismes automatiques dont l'échec serait silencieux sans alerte.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: velero
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [velero]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: velero
+  endpoints:
+    - port: http-monitoring
+      interval: 60s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: cert-manager
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames: [cert-manager]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cert-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: http-metrics
+      interval: 60s
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: backups-certs
+  namespace: monitoring
+spec:
+  groups:
+    - name: velero
+      rules:
+        - alert: VeleroBackupFailed
+          expr: increase(velero_backup_failure_total[2h]) > 0 or increase(velero_backup_partial_failure_total[2h]) > 0
+          labels: { severity: critical, namespace: velero }
+          annotations:
+            summary: "Une sauvegarde Velero a échoué"
+            description: "Schedule {{ $labels.schedule }}. Détails : velero backup get, puis velero backup describe <nom> --details."
+        # Sauvegarde quotidienne à 03:00 : aucun succès en 26 h = elle a sauté.
+        # Basé sur le compteur de succès : velero_backup_last_successful_timestamp
+        # n'est pas fiable (il garde l'horodatage d'une ancienne sauvegarde après
+        # un redémarrage de Velero, constaté le 2026-11-08).
+        - alert: VeleroBackupTooOld
+          expr: increase(velero_backup_success_total{schedule="velero-quotidien"}[26h]) == 0
+          labels: { severity: critical, namespace: velero }
+          annotations:
+            summary: "Aucune sauvegarde réussie depuis plus de 26 h"
+            description: "La sauvegarde quotidienne (03:00) n'a pas réussi depuis 26 h. Vérifier le schedule, le stockage OVH (velero backup-location get) et les logs de Velero."
+        # Velero ne publie ses compteurs qu'après une première tentative : après un
+        # redémarrage, leur absence prolongée signifie qu'aucune sauvegarde n'a eu lieu.
+        - alert: VeleroNoBackupSinceRestart
+          expr: absent(velero_backup_success_total{schedule="velero-quotidien"})
+          for: 26h
+          labels: { severity: critical, namespace: velero }
+          annotations:
+            summary: "Aucune sauvegarde réussie enregistrée depuis 26 h"
+            description: "Velero n'a pas publié de sauvegarde réussie du schedule velero-quotidien depuis au moins 26 h."
+    - name: cert-manager
+      rules:
+        - alert: CertificateNotReady
+          expr: certmanager_certificate_ready_status{condition!="True"} == 1
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Certificat {{ $labels.namespace }}/{{ $labels.name }} non prêt"
+            description: "kubectl -n {{ $labels.namespace }} describe certificate {{ $labels.name }} ; kubectl get challenges -A"
+        # Let's Encrypt (90 j) est renouvelé 30 j avant l'expiration : à 14 j, le
+        # renouvellement échoue depuis plus de 2 semaines.
+        - alert: CertificateExpiringSoon
+          expr: certmanager_certificate_expiration_timestamp_seconds - time() < 14 * 86400
+          labels: { severity: warning }
+          annotations:
+            summary: "Certificat {{ $labels.namespace }}/{{ $labels.name }} expire dans {{ $value | humanizeDuration }}"
+            description: "Le renouvellement automatique échoue (clés API OVH, DNS-01 ?). kubectl -n {{ $labels.namespace }} describe certificate {{ $labels.name }}"
+        - alert: CertificateExpiringCritical
+          expr: certmanager_certificate_expiration_timestamp_seconds - time() < 5 * 86400
+          labels: { severity: critical }
+          annotations:
+            summary: "Certificat {{ $labels.namespace }}/{{ $labels.name }} expire dans {{ $value | humanizeDuration }}"
+            description: "Expiration imminente : HTTPS va casser pour les domaines couverts."

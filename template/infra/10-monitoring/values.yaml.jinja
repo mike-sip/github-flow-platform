@@ -1,0 +1,163 @@
+# Observabilité — chart victoria-metrics-k8s-stack (géré par Argo CD : infra/platform/monitoring.yaml)
+#   métriques : vmagent -> VMSingle (15 j)   logs : vlagent -> VLSingle / VictoriaLogs (7 j)
+#   alertes : vmalert (règles k8s par défaut) -> Alertmanager   visualisation : Grafana
+fullnameOverride: vm
+# Rendu par Argo CD avec un releaseName : recommandé par le chart.
+argocdReleaseOverride: monitoring
+
+victoria-metrics-operator:
+  admissionWebhooks:
+    # Certificats du webhook émis par cert-manager (sinon le chart en génère
+    # de nouveaux à chaque rendu et Argo CD voit un écart permanent).
+    certManager:
+      enabled: true
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+vmsingle:
+  spec:
+    retentionPeriod: 15d
+    # Caches limités à 40 % de la mémoire (60 % par défaut) : marge pour les pics,
+    # par ex. le rattrapage après un incident (OOMKilled en boucle à 768 Mi le 2026-11-08).
+    extraArgs:
+      memory.allowedPercent: "40"
+    storage:
+      resources:
+        requests:
+          storage: 10Gi
+    resources:
+      requests: { cpu: 50m, memory: 256Mi }
+      limits: { memory: 1Gi }
+
+vmagent:
+  spec:
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 512Mi }
+
+vmalert:
+  spec:
+    resources:
+      requests: { cpu: 10m, memory: 64Mi }
+      limits: { memory: 256Mi }
+
+# Alertes envoyées en push sur ntfy (infra/11-ntfy), topic "alertes".
+alertmanager:
+  spec:
+    # Token de publication ntfy (SealedSecret), monté dans /etc/vm/secrets/ntfy-alertmanager/
+    secrets:
+      - ntfy-alertmanager
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 128Mi }
+  config:
+    route:
+      receiver: ntfy
+      group_by: [alertname, namespace]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      routes:
+        # Alertes techniques "toujours actives" (preuve que la chaîne fonctionne) : pas de push
+        - matchers: ['alertname=~"Watchdog|InfoInhibitor"']
+          receiver: blackhole
+        - matchers: ['severity="none"']
+          receiver: blackhole
+    inhibit_rules:
+      # Une alerte critical masque la warning correspondante
+      - source_matchers: ['severity="critical"']
+        target_matchers: ['severity="warning"']
+        equal: [alertname, namespace]
+    receivers:
+      - name: blackhole
+      - name: ntfy
+        webhook_configs:
+          # Modèle "alertmanager" intégré à ntfy : titre et message lisibles, firing/resolved
+          - url: http://ntfy.ntfy.svc.cluster.local/alertes?template=alertmanager
+            send_resolved: true
+            http_config:
+              authorization:
+                credentials_file: /etc/vm/secrets/ntfy-alertmanager/token
+
+# Logs de tous les pods (DaemonSet vlagent) stockés dans VictoriaLogs.
+vlsingle:
+  enabled: true
+  spec:
+    retentionPeriod: 7d
+    storage:
+      resources:
+        requests:
+          storage: 10Gi
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 512Mi }
+vlagent:
+  enabled: true
+  spec:
+    k8sCollector:
+      enabled: true
+    resources:
+      requests: { cpu: 20m, memory: 64Mi }
+      limits: { memory: 256Mi }
+
+# k3s embarque ces composants dans un seul processus : leurs métriques ne sont
+# pas exposées comme sur un cluster classique (sinon fausses alertes "TargetDown").
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+grafana:
+  fullnameOverride: grafana
+  testFramework:
+    enabled: false # pas de pod de test Helm sous Argo CD
+  # Mot de passe admin (secours) : SealedSecret monitoring/grafana-admin
+  admin:
+    existingSecret: grafana-admin
+  # Client OAuth GitHub : SealedSecret monitoring/grafana-github-oauth
+  # (optionnel : Grafana démarre même s'il n'existe pas encore)
+  envFromSecrets:
+    - name: grafana-github-oauth
+      optional: true
+  plugins:
+    - victoriametrics-metrics-datasource
+    - victoriametrics-logs-datasource
+  # Base SQLite persistée : sinon Grafana rejoue toutes ses migrations à chaque
+  # redémarrage (plusieurs minutes de CPU). Datasources et dashboards restent provisionnés.
+  persistence:
+    enabled: true
+    size: 1Gi
+  resources:
+    requests: { cpu: 20m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  grafana.ini:
+    server:
+      root_url: https://grafana.[@ domain @]
+    auth:
+      disable_login_form: true # connexion uniquement via GitHub
+    auth.github:
+      enabled: true
+      allow_sign_up: true
+      scopes: user:email,read:org
+      # client_id / client_secret : variables GF_AUTH_GITHUB_CLIENT_ID / _SECRET
+      # Seul le compte [@ admin_github_login @] est admis (les autres sont refusés).
+      role_attribute_path: "login == '[@ admin_github_login @]' && 'Admin'"
+      role_attribute_strict: true
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+
+prometheus-node-exporter:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 256Mi }

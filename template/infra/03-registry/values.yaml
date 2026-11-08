@@ -1,0 +1,72 @@
+# Zot — registre OCI léger (CNCF). Chart : https://zotregistry.dev/helm-charts
+service:
+  type: ClusterIP
+  port: 5000
+
+persistence: true
+pvc:
+  create: true
+  storage: 30Gi
+
+# Le fichier htpasswd est injecté par install.sh (--set-file secretFiles.htpasswd=…)
+mountSecret: true
+
+mountConfig: true
+configFiles:
+  config.json: |-
+    {
+      "distSpecVersion": "1.1.0",
+      "storage": {
+        "rootDirectory": "/var/lib/registry",
+        "dedupe": true,
+        "gc": true,
+        "gcDelay": "1h",
+        "gcInterval": "6h",
+        "retention": {
+          "delay": "24h",
+          "policies": [
+            {
+              "repositories": ["**"],
+              "deleteReferrers": true,
+              "deleteUntagged": true,
+              "keepTags": [
+                { "patterns": ["main-.*"], "mostRecentlyPushedCount": 10 },
+                { "patterns": ["pr-.*"], "pushedWithin": "168h" },
+                { "patterns": ["sha256-.*"] }
+              ]
+            }
+          ]
+        }
+      },
+      "http": {
+        "address": "0.0.0.0",
+        "port": "5000",
+        "compat": ["docker2s2"],
+        "auth": {
+          "htpasswd": { "path": "/secret/htpasswd" }
+        },
+        "accessControl": {
+          "repositories": {
+            "**": {
+              "policies": [
+                { "users": ["ci"], "actions": ["read", "create", "update", "delete"] },
+                { "users": ["puller"], "actions": ["read"] }
+              ]
+            }
+          },
+          "adminPolicy": { "users": ["ci"], "actions": ["read", "create", "update", "delete"] }
+        }
+      },
+      "log": { "level": "info" },
+      "extensions": {
+        "search": { "enable": true },
+        "ui": { "enable": true }
+      }
+    }
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi

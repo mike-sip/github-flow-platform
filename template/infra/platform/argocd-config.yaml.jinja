@@ -1,0 +1,22 @@
+# Config Argo CD : routes UI/webhook, projets, Application de prod et ApplicationSet des previews.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+    targetRevision: main
+    path: infra/06-argocd
+    directory:
+      include: "{routes.yaml,projects.yaml,application-prod.yaml,applicationset-previews.yaml}"
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true

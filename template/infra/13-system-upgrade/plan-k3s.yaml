@@ -1,0 +1,24 @@
+# Version de k3s voulue pour le nœud serveur. Modifier "version" (ou merger la PR
+# Renovate, groupée avec K3S_VERSION de infra/00-vps/bootstrap.sh) = mettre à jour k3s.
+# Bonnes pratiques : une version mineure à la fois, et une sauvegarde Velero récente.
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: k3s-server
+  namespace: system-upgrade
+  annotations:
+    # Le CRD Plan est créé par la même Application : ne pas échouer au dry-run initial
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  concurrency: 1
+  # Nœud unique : pas de drain (il évincerait tout le cluster), seulement un cordon
+  # pour que rien de nouveau ne soit planifié pendant le remplacement du binaire.
+  cordon: true
+  nodeSelector:
+    matchExpressions:
+      - { key: node-role.kubernetes.io/control-plane, operator: Exists }
+  serviceAccountName: system-upgrade
+  upgrade:
+    image: rancher/k3s-upgrade
+  # renovate: datasource=github-releases depName=k3s-io/k3s versioning=regex:^v(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)\+k3s(?<build>\d+)$
+  version: v1.37.2+k3s1

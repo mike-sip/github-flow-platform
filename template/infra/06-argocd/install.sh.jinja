@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Étape 6 — Argo CD : GitOps, previews par PR, notifications GitHub, SSO GitHub.
+#
+# Prérequis :
+#  - GitHub App "lab-argocd" installée sur le dépôt, permissions Repository :
+#      Contents: Read ; Metadata: Read ; Pull requests: Read & write ;
+#      Commit statuses: Read & write ; Deployments: Read & write
+#  - (optionnel) OAuth App GitHub pour le SSO, callback https://argocd.[@ domain @]/api/dex/callback
+#
+#   export ARGOCD_APP_ID=... ARGOCD_INSTALLATION_ID=... ARGOCD_PRIVATE_KEY_FILE=~/lab-argocd.pem
+#   export DEX_GITHUB_CLIENT_ID=... DEX_GITHUB_CLIENT_SECRET=...   # optionnel
+#   ./infra/06-argocd/install.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+
+: "${ARGOCD_APP_ID:?Variable ARGOCD_APP_ID manquante}"
+: "${ARGOCD_INSTALLATION_ID:?Variable ARGOCD_INSTALLATION_ID manquante}"
+: "${ARGOCD_PRIVATE_KEY_FILE:?Variable ARGOCD_PRIVATE_KEY_FILE manquante}"
+
+# renovate: datasource=helm depName=argo-cd registryUrl=https://argoproj.github.io/argo-helm
+ARGOCD_CHART_VERSION="${ARGOCD_CHART_VERSION:-10.15.0}"   # Argo CD v3.6.1
+WEBHOOK_FILE="/root/argocd-webhook-secret.txt"
+
+if [[ -f "$WEBHOOK_FILE" ]]; then
+  WEBHOOK_SECRET="$(cat "$WEBHOOK_FILE")"
+else
+  WEBHOOK_SECRET="$(openssl rand -hex 32)"
+  (umask 077 && echo "$WEBHOOK_SECRET" >"$WEBHOOK_FILE")
+fi
+
+# Valeurs sensibles dans un fichier temporaire (supprimé à la sortie)
+SECRET_VALUES="$(mktemp)"
+trap 'rm -f "$SECRET_VALUES"' EXIT
+chmod 600 "$SECRET_VALUES"
+# Premier démarrage : le chart crée lui-même les deux secrets (values.yaml dit
+# l'inverse, car ensuite ils viennent de Sealed Secrets).
+{
+  echo "configs:"
+  echo "  secret:"
+  echo "    createSecret: true"
+  echo "    githubSecret: \"$WEBHOOK_SECRET\""
+  echo "notifications:"
+  echo "  notifiers:"
+  echo "    service.github: |"
+  echo "      appID: $ARGOCD_APP_ID"
+  echo "      installationID: $ARGOCD_INSTALLATION_ID"
+  echo "      privateKey: \$github-privateKey"
+  echo "  secret:"
+  echo "    create: true"
+  echo "    items:"
+  echo "      github-privateKey: |"
+  sed 's/^/        /' "$ARGOCD_PRIVATE_KEY_FILE"
+} >"$SECRET_VALUES"
+
+echo "==> Argo CD"
+if kubectl -n argocd get application argocd >/dev/null 2>&1; then
+  # Argo CD se gère lui-même (infra/platform/argocd.yaml) : un helm upgrade ici
+  # entrerait en conflit avec lui. Pour changer sa config : PR sur values.yaml.
+  echo "    géré par Argo CD lui-même : pas de helm upgrade"
+else
+  helm repo add argo https://argoproj.github.io/argo-helm --force-update
+  helm upgrade --install argocd argo/argo-cd \
+    --namespace argocd --create-namespace \
+    --version "$ARGOCD_CHART_VERSION" \
+    -f values.yaml \
+    -f "$SECRET_VALUES" \
+    --wait
+fi
+
+echo "==> Identifiants GitHub App (accès au dépôt + générateur Pull Request)"
+if kubectl -n argocd get sealedsecret github-app-repo-creds >/dev/null 2>&1; then
+  echo "    géré par Sealed Secrets (infra/secrets/) : rien à faire"
+else
+  kubectl -n argocd create secret generic github-app-repo-creds \
+    --from-literal=type=git \
+    --from-literal=url="https://github.com/[@ github_owner @]" \
+    --from-literal=githubAppID="$ARGOCD_APP_ID" \
+    --from-literal=githubAppInstallationID="$ARGOCD_INSTALLATION_ID" \
+    --from-file=githubAppPrivateKey="$ARGOCD_PRIVATE_KEY_FILE" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n argocd label secret github-app-repo-creds \
+    argocd.argoproj.io/secret-type=repo-creds --overwrite
+fi
+
+if kubectl -n argocd get sealedsecret dex-github >/dev/null 2>&1; then
+  echo "==> SSO GitHub (Dex) : secret géré par Sealed Secrets (infra/secrets/)"
+elif [[ -n "${DEX_GITHUB_CLIENT_ID:-}" && -n "${DEX_GITHUB_CLIENT_SECRET:-}" ]]; then
+  echo "==> SSO GitHub (Dex)"
+  kubectl -n argocd create secret generic dex-github \
+    --from-literal=clientID="$DEX_GITHUB_CLIENT_ID" \
+    --from-literal=clientSecret="$DEX_GITHUB_CLIENT_SECRET" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n argocd label secret dex-github app.kubernetes.io/part-of=argocd --overwrite
+  kubectl -n argocd rollout restart deployment argocd-dex-server
+else
+  echo "==> SSO GitHub ignoré (DEX_GITHUB_CLIENT_ID/SECRET non définis)"
+fi
+
+echo "==> Routes, projets, applications"
+kubectl apply -f routes.yaml
+kubectl apply -f projects.yaml
+kubectl apply -f application-prod.yaml
+kubectl apply -f applicationset-previews.yaml
+
+echo
+echo "UI : https://argocd.[@ domain @]"
+echo "Mot de passe admin initial :"
+echo "  kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo"
+echo
+echo "Crée 2 webhooks dans GitHub (Settings > Webhooks), content type application/json,"
+echo "secret = contenu de $WEBHOOK_FILE :"
+echo "  1. https://argocd.[@ domain @]/api/webhook         -> événement : Pushes"
+echo "  2. https://argocd-appset.[@ domain @]/api/webhook  -> événement : Pull requests"
+echo
+echo "✅ Argo CD prêt. Ouvre une PR pour tester le flux complet !"

@@ -1,0 +1,35 @@
+# Alertes de la demo app en production (les previews ne réveillent personne).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: demo-app
+  namespace: monitoring
+spec:
+  groups:
+    - name: demo-app
+      rules:
+        - alert: DemoAppDown
+          expr: (sum(up{namespace="production", job="demo-app"}) or vector(0)) == 0
+          for: 2m
+          labels: { severity: critical, namespace: production }
+          annotations:
+            summary: "La demo app de production ne répond plus"
+            description: "Aucun pod de production n'est joignable par la collecte de métriques depuis 2 min. Vérifier https://app.[@ domain @] et kubectl -n production get pods."
+        - alert: DemoAppHighErrorRate
+          expr: |
+            sum(rate(http_requests_total{namespace="production", route!="/healthz", status=~"5.."}[5m]))
+              / sum(rate(http_requests_total{namespace="production", route!="/healthz"}[5m])) > 0.05
+            and sum(rate(http_requests_total{namespace="production", route!="/healthz"}[5m])) > 0.1
+          for: 5m
+          labels: { severity: critical, namespace: production }
+          annotations:
+            summary: "Plus de 5 % d'erreurs 5xx en production"
+            description: "{{ $value | humanizePercentage }} des requêtes échouent depuis 5 min."
+        - alert: DemoAppSlow
+          expr: |
+            histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="production", route!="/healthz"}[5m]))) > 1
+          for: 10m
+          labels: { severity: warning, namespace: production }
+          annotations:
+            summary: "La demo app est lente (p95 > 1 s)"
+            description: "95 % des requêtes prennent plus de {{ $value | humanizeDuration }} depuis 10 min."

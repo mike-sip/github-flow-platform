@@ -1,0 +1,91 @@
+# Renovate self-hosted : ouvre des PR de mise à jour des dépendances (charts Argo CD,
+# images, GitHub Actions, Node...). Tourne en CronJob, s'authentifie avec la GitHub
+# App "[@ github_app_prefix @]-renovate" (clé privée : SealedSecret renovate/renovate-github-app).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: renovate
+---
+# Génère un token d'installation de la GitHub App (valable 1 h) au démarrage du job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: renovate-token-script
+  namespace: renovate
+data:
+  token.mjs: |
+    import { createSign } from "node:crypto";
+    import { readFileSync } from "node:fs";
+
+    const appId = readFileSync("/secrets/app-id", "utf8").trim();
+    const key = readFileSync("/secrets/private-key", "utf8");
+    const repo = process.env.RENOVATE_REPOSITORIES;
+    const b64 = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
+
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iat: now - 60, exp: now + 540, iss: appId })}`;
+    const jwt = `${unsigned}.${createSign("RSA-SHA256").update(unsigned).sign(key, "base64url")}`;
+
+    const gh = async (path, method = "GET") => {
+      const res = await fetch(`https://api.github.com${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${jwt}`, Accept: "application/vnd.github+json" },
+      });
+      if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${await res.text()}`);
+      return res.json();
+    };
+
+    const { id } = await gh(`/repos/${repo}/installation`);
+    const { token } = await gh(`/app/installations/${id}/access_tokens`, "POST");
+    process.stdout.write(token);
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: renovate
+  namespace: renovate
+spec:
+  schedule: "17 */6 * * *" # toutes les 6 heures
+  timeZone: Europe/Paris
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsUser: 12021 # utilisateur "ubuntu" de l'image Renovate
+            runAsGroup: 0
+            fsGroup: 0
+          containers:
+            - name: renovate
+              image: renovate/renovate:44.222.4
+              command: ["bash", "-c"]
+              args:
+                - export RENOVATE_TOKEN="$(node /scripts/token.mjs)" && exec renovate
+              env:
+                - { name: RENOVATE_PLATFORM, value: github }
+                - { name: RENOVATE_REPOSITORIES, value: [@ github_owner @]/[@ github_repo @] }
+                # Le dépôt contient déjà son renovate.json : pas de PR d'onboarding.
+                - { name: RENOVATE_ONBOARDING, value: "false" }
+                - { name: RENOVATE_REQUIRE_CONFIG, value: required }
+                - { name: LOG_LEVEL, value: info }
+              resources:
+                requests: { cpu: 250m, memory: 512Mi }
+                limits: { memory: 2Gi }
+              volumeMounts:
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+                - { name: github-app, mountPath: /secrets, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: scripts
+              configMap: { name: renovate-token-script }
+            - name: github-app
+              secret: { secretName: renovate-github-app }
+            - name: tmp
+              emptyDir: {}

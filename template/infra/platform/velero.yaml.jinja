@@ -1,0 +1,33 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: velero
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1" # après les secrets (velero-s3)
+spec:
+  project: platform
+  sources:
+    - repoURL: https://vmware-tanzu.github.io/helm-charts
+      chart: velero
+      targetRevision: 12.2.3 # Velero v1.18.2
+      helm:
+        releaseName: velero
+        valueFiles:
+          - $values/infra/07-velero/values.yaml
+        parameters:
+          - { name: "configuration.backupStorageLocation[0].bucket", value: [@ backup_s3_bucket @] }
+          - { name: "configuration.backupStorageLocation[0].config.region", value: [@ backup_s3_region @] }
+          - { name: "configuration.backupStorageLocation[0].config.s3Url", value: "[@ backup_s3_endpoint @]" }
+          # Argo CD applique lui-même les CRDs du chart : pas besoin du Job d'upgrade.
+          - { name: upgradeCRDs, value: "false" }
+    - repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+      targetRevision: main
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: velero
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true

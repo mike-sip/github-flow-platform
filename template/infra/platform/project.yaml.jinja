@@ -1,0 +1,25 @@
+# Projet des composants d'infrastructure gérés par Argo CD (app of apps).
+# Il a des droits larges (CRDs, ClusterRoles...) : seules les sources listées sont autorisées.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: Infrastructure du cluster (app of apps)
+  sourceRepos:
+    - https://github.com/[@ github_owner @]/[@ github_repo @].git
+    - https://bitnami.github.io/sealed-secrets
+    - https://vmware-tanzu.github.io/helm-charts
+    - https://charts.jetstack.io
+    - https://aureq.github.io/cert-manager-webhook-ovh/
+    - https://zotregistry.dev/helm-charts
+    - https://argoproj.github.io/argo-helm
+    - https://victoriametrics.github.io/helm-charts/
+    - ghcr.io/actions/actions-runner-controller-charts
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: "*" }
+  clusterResourceWhitelist:
+    - { group: "*", kind: "*" }

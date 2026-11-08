@@ -1,0 +1,92 @@
+# Sécurité de la supply chain, commune à ci.yml (PR) et release.yml (main) :
+#   1. Trivy scanne l'image poussée : rapport HIGH+CRITICAL dans le résumé du job,
+#      échec si une vulnérabilité CRITICAL a un correctif disponible ;
+#   2. cosign signe l'image (par digest) avec la clé du projet. La signature est
+#      stockée à côté de l'image dans Zot, sans journal de transparence public
+#      (dépôt privé). Kyverno (infra/12-kyverno) refuse les images non signées.
+name: Scanner et signer l'image
+description: Scan Trivy bloquant + signature cosign
+inputs:
+  image:
+    description: Image sans tag (ex. registry.[@ domain @]/demo-app)
+    required: true
+  digest:
+    description: Digest de l'image poussée (sortie de docker/build-push-action)
+    required: true
+  registry-username:
+    required: true
+  registry-password:
+    required: true
+  cosign-private-key:
+    required: true
+  cosign-password:
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Rapport de vulnérabilités (Trivy)
+      uses: aquasecurity/trivy-action@v0.36.0
+      env:
+        TRIVY_USERNAME: ${{ inputs.registry-username }}
+        TRIVY_PASSWORD: ${{ inputs.registry-password }}
+      with:
+        image-ref: ${{ inputs.image }}@${{ inputs.digest }}
+        severity: HIGH,CRITICAL
+        format: table
+        output: trivy-report.txt
+        exit-code: "0"
+
+    - name: Publier le rapport dans le résumé du job
+      shell: bash
+      run: |
+        {
+          echo "### Vulnérabilités HIGH / CRITICAL (Trivy)"
+          echo '```'
+          cat trivy-report.txt
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Bloquer si une vulnérabilité CRITICAL est corrigeable
+      uses: aquasecurity/trivy-action@v0.36.0
+      env:
+        TRIVY_USERNAME: ${{ inputs.registry-username }}
+        TRIVY_PASSWORD: ${{ inputs.registry-password }}
+        # La base de vulnérabilités vient d'être téléchargée par l'étape précédente
+        TRIVY_SKIP_DB_UPDATE: "true"
+        TRIVY_SKIP_JAVA_DB_UPDATE: "true"
+      with:
+        image-ref: ${{ inputs.image }}@${{ inputs.digest }}
+        severity: CRITICAL
+        ignore-unfixed: true
+        format: table
+        exit-code: "1"
+
+    # cosign v2 : signature par clé sans journal de transparence public (cosign v3
+    # impose un autre format). Installé à la main : sigstore/cosign-installer a
+    # besoin d'envsubst, absent des runners ARC. Version suivie par Renovate
+    # (limitée à v2 dans renovate.json) ; intégrité vérifiée avec le fichier de
+    # checksums de la release.
+    - name: Installer cosign
+      shell: bash
+      env:
+        COSIGN_VERSION: v2.6.5
+      run: |
+        dir="$RUNNER_TEMP/cosign"; mkdir -p "$dir"; cd "$dir"
+        base="https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}"
+        curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o cosign-linux-amd64 "$base/cosign-linux-amd64"
+        curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o checksums.txt "$base/cosign_checksums.txt"
+        grep ' cosign-linux-amd64$' checksums.txt | sha256sum -c -
+        mv cosign-linux-amd64 cosign
+        chmod +x "$RUNNER_TEMP/cosign/cosign"
+        echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
+
+    - name: Signer l'image (cosign)
+      shell: bash
+      env:
+        COSIGN_PRIVATE_KEY: ${{ inputs.cosign-private-key }}
+        COSIGN_PASSWORD: ${{ inputs.cosign-password }}
+        IMAGE_REF: ${{ inputs.image }}@${{ inputs.digest }}
+      run: |
+        # Authentification au registre : réutilise celle de docker/login-action
+        cosign sign --yes --tlog-upload=false --key env://COSIGN_PRIVATE_KEY "$IMAGE_REF"
+        echo "Image signée : \`$IMAGE_REF\`" >> "$GITHUB_STEP_SUMMARY"

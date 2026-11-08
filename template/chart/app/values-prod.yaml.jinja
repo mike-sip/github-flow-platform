@@ -1,0 +1,20 @@
+# Surcharges pour la production (Application Argo CD "demo-app-prod").
+replicaCount: 2
+environment: production
+host: app.[@ domain @]
+createNamespace: true
+
+resourceQuota:
+  enabled: false
+
+image:
+  # Mis à jour automatiquement par .github/workflows/release.yml à chaque merge sur main.
+  # Tant qu'aucun merge n'a eu lieu, ce tag n'existe pas : la prod reste en ImagePullBackOff.
+  tag: main-initial
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 48Mi
+  limits:
+    memory: 192Mi
