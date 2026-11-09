@@ -11,3 +11,6 @@ npm-debug.log*
 # Exception : les SealedSecret sont chiffrés, ils DOIVENT être commités
 !infra/secrets/*.yaml
 !infra/08-sealed-secrets/pub-cert.pem
+
+# Secrets du bootstrap (clés, mots de passe) : jamais dans Git
+.bootstrap/
