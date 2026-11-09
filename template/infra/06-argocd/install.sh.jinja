@@ -18,7 +18,7 @@ cd "$(dirname "$0")"
 : "${ARGOCD_PRIVATE_KEY_FILE:?Variable ARGOCD_PRIVATE_KEY_FILE manquante}"
 
 # renovate: datasource=helm depName=argo-cd registryUrl=https://argoproj.github.io/argo-helm
-ARGOCD_CHART_VERSION="${ARGOCD_CHART_VERSION:-10.15.0}"   # Argo CD v3.6.1
+ARGOCD_CHART_VERSION="${ARGOCD_CHART_VERSION:-10.17.1}"   # Argo CD v3.6.1
 WEBHOOK_FILE="/root/argocd-webhook-secret.txt"
 
 if [[ -f "$WEBHOOK_FILE" ]]; then

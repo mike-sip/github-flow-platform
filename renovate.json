@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate du dépôt template : reprend les règles des dépôts générés (template/renovate.json) et les applique aux fichiers sous template/, y compris les .jinja.",
+  "extends": ["local>mike-sip/github-flow-platform//template/renovate"],
+  "argocd": {
+    "managerFilePatterns": ["/^template/infra/platform/.+\\.(yaml|jinja)$/"]
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^template/infra/[^/]*[0-9]{2}-[^/]+/.+\\.ya?ml(\\.jinja)?$/"]
+  },
+  "helm-values": {
+    "managerFilePatterns": ["/^template/infra/[^/]*[0-9]{2}-[^/]+/values\\.yaml(\\.jinja)?$/"]
+  },
+  "github-actions": {
+    "managerFilePatterns": ["/(^|/)\\.github/(workflows|actions)/.+\\.ya?ml\\.jinja$/"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions en tête des scripts d'install du template (« # renovate: »)",
+      "managerFilePatterns": ["/^template/infra/.+\\.sh(\\.jinja)?$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)( registryUrl=(?<registryUrl>\\S+))?( versioning=(?<versioning>\\S+))?\\n[A-Z0-9_]+=\"\\$\\{[A-Z0-9_]+:-(?<currentValue>[^}]+)\\}\""
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Champs YAML annotés « # renovate: » (Plan k3s du template, outils de la CI du template)",
+      "managerFilePatterns": ["/^template/infra/.+\\.ya?ml(\\.jinja)?$/", "/^\\.github/workflows/template\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)( versioning=(?<versioning>\\S+))?\\n\\s*[a-zA-Z0-9_]+: \"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "cosign installé à la main dans l'action scan-and-sign du template",
+      "managerFilePatterns": ["/^template/\\.github/actions/scan-and-sign/action\\.yml$/"],
+      "matchStrings": ["COSIGN_VERSION: (?<currentValue>v\\S+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "sigstore/cosign"
+    },
+    {
+      "customType": "regex",
+      "description": "Manifestes de system-upgrade-controller du template",
+      "managerFilePatterns": ["/^template/infra/13-system-upgrade/kustomization\\.yaml$/"],
+      "matchStrings": ["rancher/system-upgrade-controller/releases/download/(?<currentValue>v[^/]+)/"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "rancher/system-upgrade-controller"
+    }
+  ]
+}

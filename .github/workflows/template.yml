@@ -12,10 +12,23 @@ permissions:
   contents: read
 
 env:
+  # renovate: datasource=pypi depName=copier
   COPIER_VERSION: "9.19.1"
+  # renovate: datasource=github-releases depName=yannh/kubeconform
   KUBECONFORM_VERSION: v0.7.0
+  # renovate: datasource=npm depName=renovate
+  RENOVATE_VERSION: "44.222.4"
 
 jobs:
+  # Les deux configurations Renovate (dépôt template et dépôts générés) sont valides
+  renovate-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Valider renovate.json et template/renovate.json
+        run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator --strict renovate.json template/renovate.json
+
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 10
