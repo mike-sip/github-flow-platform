@@ -1,0 +1,12 @@
+preview_subdomain: preview
+acme_email: admin@example.org
+github_owner: alice
+github_repo: plateforme
+backup_s3_bucket: sauvegardes
+server_address: 203.0.113.10
+domain: r2.example.org
+dns_provider: cloudflare
+profile: small
+alerts_channel: slack
+backup_s3_provider: r2
+backup_s3_endpoint: https://abc123.r2.cloudflarestorage.com

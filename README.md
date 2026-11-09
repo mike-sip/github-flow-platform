@@ -33,6 +33,17 @@ Le dépôt généré contient un `README.md` complet (installation du VPS, accè
 Les variables utilisent les délimiteurs `[@ … @]` (blocs `[% … %]`), car les fichiers contiennent déjà des
 `{{ … }}` destinés à Helm, GitHub Actions, l'ApplicationSet et les règles d'alerte.
 
+## Options
+
+| Clé | Valeurs | Effet |
+|---|---|---|
+| `dns_provider` | `ovh`, `cloudflare`, `route53` | Solveur DNS-01 de cert-manager. OVH ajoute le webhook `cert-manager-webhook-ovh` ; Cloudflare et Route 53 utilisent les solveurs natifs (Application `cert-manager-issuers`). |
+| `alerts_channel` | `ntfy`, `telegram`, `discord`, `slack` | Récepteur d'Alertmanager. `ntfy` déploie aussi le serveur ntfy (`infra/11-ntfy`) ; les autres n'ajoutent rien au cluster. |
+| `backup_s3_provider` | `ovh`, `scaleway`, `aws`, `backblaze`, `r2`, `other` | Région et endpoint S3 par défaut de Velero. |
+| `profile` | `small` (8 Go), `medium` (16 Go) | Runners CI simultanés (1 ou 3), rétention et mémoire de VictoriaMetrics et VictoriaLogs. |
+
+La CI du template (`.github/workflows/template.yml`) génère une combinaison par fichier de `tests/stacks/` et vérifie le résultat : variables toutes remplacées, YAML valide, scripts bash (`bash -n`, shellcheck), manifestes (kubeconform), chart Helm.
+
 ## Ce que le template ne livre pas
 
 Ces fichiers sont propres à un cluster et seront générés par le bootstrap (étape 3 de la feuille de route) :
@@ -44,7 +55,7 @@ Ces fichiers sont propres à un cluster et seront générés par le bootstrap (�
 ## Feuille de route
 
 1. ✅ **Centraliser la configuration** : `stack.yaml` et variables dans tous les fichiers concernés.
-2. Rendre les fournisseurs interchangeables : DNS (Cloudflare, Route 53…), stockage S3, canal d'alerte ; profils de taille (`small`, `medium`, `existing`).
+2. ✅ **Fournisseurs interchangeables** : DNS (OVH, Cloudflare, Route 53), stockage S3, canal d'alerte (ntfy, Telegram, Discord, Slack), profils `small` et `medium`. Reste à faire : un profil « cluster existant » (sans k3s) et Kyverno pour `medium`.
 3. Écrire le bootstrap : secrets générés et scellés, GitHub Apps créées par manifest flow, clé cosign.
 4. Tester une reconstruction complète sur un VPS jetable, idéalement chaque semaine.
 5. Documenter un démarrage en 15 minutes.

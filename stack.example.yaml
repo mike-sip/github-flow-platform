@@ -2,12 +2,14 @@
 #   uvx copier copy --data-file stack.yaml gh:<owner>/github-flow-platform mon-depot
 # Chaque clé est décrite dans copier.yml.
 
-domain: example.org              # sous-domaines : app, argocd, grafana, ntfy, registry, *.preview
+domain: example.org              # sous-domaines : app, argocd, grafana, registry, *.preview (+ ntfy)
 preview_subdomain: preview
 acme_email: admin@example.org    # compte Let's Encrypt
 
-dns_provider: ovh                # seul fournisseur pris en charge pour l'instant
-ovh_endpoint: ovh-eu
+dns_provider: ovh                # ovh | cloudflare | route53
+ovh_endpoint: ovh-eu             # si ovh
+# route53_region: us-east-1      # si route53
+# route53_access_key_id: AKIA... # si route53 (la clé secrète est demandée à l'installation)
 
 github_owner: alice
 github_repo: ma-plateforme
@@ -20,6 +22,13 @@ argocd_installation_id: ""
 server_address: 203.0.113.10
 ssh_user: ubuntu
 
-backup_s3_endpoint: https://s3.gra.io.cloud.ovh.net
-backup_s3_region: gra
+profile: small                   # small (8 Go) | medium (16 Go)
+
+alerts_channel: ntfy             # ntfy | telegram | discord | slack
+ntfy_user: alice                 # si ntfy
+# telegram_chat_id: "-1001234567890"  # si telegram
+
+backup_s3_provider: ovh          # ovh | scaleway | aws | backblaze | r2 | other
+backup_s3_region: gra            # valeur par défaut selon le fournisseur
+# backup_s3_endpoint: https://...     # calculé, sauf r2 et other
 backup_s3_bucket: ma-plateforme-sauvegardes

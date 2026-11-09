@@ -1,0 +1,12 @@
+preview_subdomain: preview
+acme_email: admin@example.org
+github_owner: alice
+github_repo: plateforme
+backup_s3_bucket: sauvegardes
+server_address: 203.0.113.10
+domain: r53.example.org
+dns_provider: route53
+route53_access_key_id: AKIAEXAMPLE
+profile: small
+alerts_channel: discord
+backup_s3_provider: aws

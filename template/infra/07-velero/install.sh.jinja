@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
+[%- if backup_s3_provider == 'ovh' %]
 # Étape 7 — Velero : sauvegardes quotidiennes du cluster vers OVH Object Storage.
 #
 # Prérequis (OVH Public Cloud > Object Storage) :
 #  - un utilisateur S3 (clé d'accès + clé secrète) ;
 #  - un bucket privé "Standard - API S3", dans la région VELERO_REGION.
+[%- else %]
+# Étape 7 — Velero : sauvegardes quotidiennes du cluster vers un stockage S3
+# ([@ backup_s3_endpoint @]).
+#
+# Prérequis : un bucket privé et une clé d'accès S3 (lecture/écriture sur ce bucket).
+[%- endif %]
 #
 #   read -rp  "Access key : " VELERO_S3_ACCESS_KEY; export VELERO_S3_ACCESS_KEY
 #   read -rsp "Secret key : " VELERO_S3_SECRET_KEY; echo; export VELERO_S3_SECRET_KEY
@@ -12,9 +19,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+[% if backup_s3_provider == 'ovh' -%]
 VELERO_BUCKET="${VELERO_BUCKET:-[@ backup_s3_bucket @]}" # nom généré par OVH à la création
 VELERO_REGION="${VELERO_REGION:-[@ backup_s3_region @]}"
 VELERO_S3_URL="${VELERO_S3_URL:-https://s3.${VELERO_REGION}.io.cloud.ovh.net}"
+[%- else -%]
+VELERO_BUCKET="${VELERO_BUCKET:-[@ backup_s3_bucket @]}"
+VELERO_REGION="${VELERO_REGION:-[@ backup_s3_region @]}"
+VELERO_S3_URL="${VELERO_S3_URL:-[@ backup_s3_endpoint @]}"
+[%- endif %]
 
 # renovate: datasource=helm depName=velero registryUrl=https://vmware-tanzu.github.io/helm-charts
 VELERO_CHART_VERSION="${VELERO_CHART_VERSION:-12.2.3}" # Velero v1.18.2

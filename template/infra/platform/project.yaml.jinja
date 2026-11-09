@@ -14,7 +14,9 @@ spec:
     - https://bitnami.github.io/sealed-secrets
     - https://vmware-tanzu.github.io/helm-charts
     - https://charts.jetstack.io
+[%- if dns_provider == 'ovh' %]
     - https://aureq.github.io/cert-manager-webhook-ovh/
+[%- endif %]
     - https://zotregistry.dev/helm-charts
     - https://argoproj.github.io/argo-helm
     - https://victoriametrics.github.io/helm-charts/

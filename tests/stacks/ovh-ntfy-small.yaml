@@ -1,0 +1,29 @@
+# Configuration d'une plateforme : copier ce fichier en stack.yaml et l'adapter.
+#   uvx copier copy --data-file stack.yaml gh:<owner>/github-flow-platform mon-depot
+# Chaque clé est décrite dans copier.yml.
+
+domain: example.org              # sous-domaines : app, argocd, grafana, ntfy, registry, *.preview
+preview_subdomain: preview
+acme_email: admin@example.org    # compte Let's Encrypt
+
+dns_provider: ovh                # seul fournisseur pris en charge pour l'instant
+ovh_endpoint: ovh-eu
+
+github_owner: alice
+github_repo: ma-plateforme
+admin_github_login: alice        # accès Grafana
+admin_email: alice@example.org   # email principal du compte GitHub (admin Argo CD)
+github_app_prefix: ma-plateforme
+argocd_app_id: ""                # renseignés après la création de la GitHub App Argo CD
+argocd_installation_id: ""
+
+server_address: 203.0.113.10
+ssh_user: ubuntu
+
+backup_s3_endpoint: https://s3.gra.io.cloud.ovh.net
+backup_s3_region: gra
+backup_s3_bucket: ma-plateforme-sauvegardes
+profile: small
+alerts_channel: ntfy
+ntfy_user: alice
+backup_s3_provider: ovh

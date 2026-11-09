@@ -1,0 +1,80 @@
+# Vérifie que le template se génère correctement pour plusieurs combinaisons de
+# fournisseurs (tests/stacks/*.yaml) : variables toutes remplacées, YAML valide,
+# scripts bash corrects, manifestes Kubernetes conformes, chart Helm valide.
+name: Template
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  COPIER_VERSION: "9.19.1"
+  KUBECONFORM_VERSION: v0.7.0
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        stack:
+          - ovh-ntfy-small
+          - cloudflare-telegram-medium
+          - route53-discord-small
+          - r2-slack-small
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Copier lit l'historique Git du template
+
+      - name: Générer le dépôt
+        run: |
+          pipx run --spec "copier==${COPIER_VERSION}" copier copy --defaults --vcs-ref HEAD \
+            --data-file "tests/stacks/${{ matrix.stack }}.yaml" . "$RUNNER_TEMP/rendu"
+          echo "RENDU=$RUNNER_TEMP/rendu" >> "$GITHUB_ENV"
+
+      - name: Aucune variable non remplacée
+        run: |
+          if grep -rnF -e '[@' -e '@]' -e '[%' -e '%]' "$RENDU" --exclude=.copier-answers.yml; then
+            echo "::error::Délimiteurs du template restés dans le rendu"; exit 1
+          fi
+
+      - name: YAML valide
+        run: |
+          python3 - "$RENDU" <<'EOF'
+          import sys, pathlib, yaml
+          root = pathlib.Path(sys.argv[1]); bad = 0
+          for p in root.rglob("*.y*ml"):
+              if "templates" in p.parts:  # gabarits Helm : pas du YAML pur
+                  continue
+              try:
+                  list(yaml.safe_load_all(p.read_text()))
+              except Exception as e:
+                  bad += 1; print(f"::error file={p.relative_to(root)}::{e}")
+          sys.exit(bad)
+          EOF
+
+      - name: Scripts bash
+        run: |
+          find "$RENDU" -name '*.sh' -print0 | xargs -0 -n1 bash -n
+          find "$RENDU" -name '*.sh' -print0 | xargs -0 shellcheck --severity=error
+
+      - name: Manifestes Kubernetes (kubeconform)
+        run: |
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar -xz -C "$RUNNER_TEMP" kubeconform
+          # Fichiers qui ne sont pas des manifestes : valeurs Helm, kustomization, config Renovate
+          find "$RENDU/infra" -name '*.yaml' ! -name 'values.yaml' ! -name 'kustomization.yaml' -print0 \
+            | xargs -0 "$RUNNER_TEMP/kubeconform" -summary -ignore-missing-schemas \
+                -schema-location default \
+                -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+      - name: Chart Helm
+        run: |
+          helm lint "$RENDU/chart/app"
+          helm template preview "$RENDU/chart/app" --set createNamespace=true > /dev/null
+          helm template prod "$RENDU/chart/app" -f "$RENDU/chart/app/values-prod.yaml" > /dev/null

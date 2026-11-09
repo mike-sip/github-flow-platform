@@ -1,3 +1,4 @@
+[% set am_secret = {'ntfy': 'ntfy-alertmanager', 'telegram': 'alertmanager-telegram', 'discord': 'alertmanager-discord', 'slack': 'alertmanager-slack'}[alerts_channel] -%]
 # Observabilité — chart victoria-metrics-k8s-stack (géré par Argo CD : infra/platform/monitoring.yaml)
 #   métriques : vmagent -> VMSingle (15 j)   logs : vlagent -> VLSingle / VictoriaLogs (7 j)
 #   alertes : vmalert (règles k8s par défaut) -> Alertmanager   visualisation : Grafana
@@ -17,7 +18,7 @@ victoria-metrics-operator:
 
 vmsingle:
   spec:
-    retentionPeriod: 15d
+    retentionPeriod: [@ '15d' if profile == 'small' else '30d' @]
     # Caches limités à 40 % de la mémoire (60 % par défaut) : marge pour les pics,
     # par ex. le rattrapage après un incident (OOMKilled en boucle à 768 Mi le 2026-11-08).
     extraArgs:
@@ -25,10 +26,10 @@ vmsingle:
     storage:
       resources:
         requests:
-          storage: 10Gi
+          storage: [@ '10Gi' if profile == 'small' else '20Gi' @]
     resources:
-      requests: { cpu: 50m, memory: 256Mi }
-      limits: { memory: 1Gi }
+      requests: { cpu: 50m, memory: [@ '256Mi' if profile == 'small' else '512Mi' @] }
+      limits: { memory: [@ '1Gi' if profile == 'small' else '2Gi' @] }
 
 vmagent:
   spec:
@@ -42,18 +43,26 @@ vmalert:
       requests: { cpu: 10m, memory: 64Mi }
       limits: { memory: 256Mi }
 
+[% if alerts_channel == 'ntfy' -%]
 # Alertes envoyées en push sur ntfy (infra/11-ntfy), topic "alertes".
+[%- else -%]
+# Alertes envoyées sur [@ alerts_channel | capitalize @] par Alertmanager.
+[%- endif %]
 alertmanager:
   spec:
+[%- if alerts_channel == 'ntfy' %]
     # Token de publication ntfy (SealedSecret), monté dans /etc/vm/secrets/ntfy-alertmanager/
+[%- else %]
+    # Identifiants du canal (SealedSecret), montés dans /etc/vm/secrets/[@ am_secret @]/
+[%- endif %]
     secrets:
-      - ntfy-alertmanager
+      - [@ am_secret @]
     resources:
       requests: { cpu: 10m, memory: 32Mi }
       limits: { memory: 128Mi }
   config:
     route:
-      receiver: ntfy
+      receiver: [@ alerts_channel @]
       group_by: [alertname, namespace]
       group_wait: 30s
       group_interval: 5m
@@ -71,7 +80,8 @@ alertmanager:
         equal: [alertname, namespace]
     receivers:
       - name: blackhole
-      - name: ntfy
+      - name: [@ alerts_channel @]
+[%- if alerts_channel == 'ntfy' %]
         webhook_configs:
           # Modèle "alertmanager" intégré à ntfy : titre et message lisibles, firing/resolved
           - url: http://ntfy.ntfy.svc.cluster.local/alertes?template=alertmanager
@@ -79,19 +89,36 @@ alertmanager:
             http_config:
               authorization:
                 credentials_file: /etc/vm/secrets/ntfy-alertmanager/token
+[%- elif alerts_channel == 'telegram' %]
+        telegram_configs:
+          # Bot créé avec @BotFather ; chat_id : conversation ou groupe qui reçoit les alertes
+          - bot_token_file: /etc/vm/secrets/alertmanager-telegram/bot-token
+            chat_id: [@ telegram_chat_id @]
+            send_resolved: true
+[%- elif alerts_channel == 'discord' %]
+        discord_configs:
+          # Webhook d'un salon Discord (Paramètres du salon > Intégrations > Webhooks)
+          - webhook_url_file: /etc/vm/secrets/alertmanager-discord/webhook-url
+            send_resolved: true
+[%- elif alerts_channel == 'slack' %]
+        slack_configs:
+          # Incoming Webhook Slack (lié à un canal)
+          - api_url_file: /etc/vm/secrets/alertmanager-slack/webhook-url
+            send_resolved: true
+[%- endif %]
 
 # Logs de tous les pods (DaemonSet vlagent) stockés dans VictoriaLogs.
 vlsingle:
   enabled: true
   spec:
-    retentionPeriod: 7d
+    retentionPeriod: [@ '7d' if profile == 'small' else '14d' @]
     storage:
       resources:
         requests:
-          storage: 10Gi
+          storage: [@ '10Gi' if profile == 'small' else '20Gi' @]
     resources:
       requests: { cpu: 50m, memory: 128Mi }
-      limits: { memory: 512Mi }
+      limits: { memory: [@ '512Mi' if profile == 'small' else '1Gi' @] }
 vlagent:
   enabled: true
   spec:

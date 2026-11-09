@@ -44,7 +44,9 @@ dns_provider:
   type: str
   default: ovh
   choices:
-    OVH: ovh
+    OVH (webhook cert-manager): ovh
+    Cloudflare: cloudflare
+    Route 53 (AWS): route53
   help: "Fournisseur DNS du domaine, pour le défi DNS-01 (certificat wildcard)."
 
 ovh_endpoint:
@@ -53,6 +55,18 @@ ovh_endpoint:
   choices: [ovh-eu, ovh-ca, ovh-us]
   when: "[@ dns_provider == 'ovh' @]"
   help: "Région de l'API OVH."
+
+route53_region:
+  type: str
+  default: us-east-1
+  when: "[@ dns_provider == 'route53' @]"
+  help: "Région AWS utilisée pour l'API Route 53."
+
+route53_access_key_id:
+  type: str
+  when: "[@ dns_provider == 'route53' @]"
+  help: "Access key ID de l'utilisateur IAM autorisé sur la zone (non sensible ; la clé secrète est demandée à l'installation)."
+  validator: "[% if dns_provider == 'route53' and not route53_access_key_id %]Obligatoire avec Route 53[% endif %]"
 
 # --- GitHub -----------------------------------------------------------------
 
@@ -101,17 +115,64 @@ ssh_user:
   default: ubuntu
   help: "Utilisateur SSH du VPS."
 
+# --- Taille ------------------------------------------------------------------
+
+profile:
+  type: str
+  default: small
+  choices:
+    "small : VPS 8 Go (1 runner CI, métriques 15 j, logs 7 j)": small
+    "medium : VPS 16 Go (3 runners CI, métriques 30 j, logs 14 j)": medium
+  help: "Dimensionnement de la plateforme selon la mémoire du serveur."
+
+# --- Alertes -----------------------------------------------------------------
+
+alerts_channel:
+  type: str
+  default: ntfy
+  choices:
+    "ntfy (auto-hébergé, app mobile)": ntfy
+    Telegram: telegram
+    Discord: discord
+    Slack: slack
+  help: "Canal où Alertmanager envoie les alertes."
+
+ntfy_user:
+  type: str
+  default: "[@ admin_github_login @]"
+  when: "[@ alerts_channel == 'ntfy' @]"
+  help: "Utilisateur ntfy qui s'abonne aux alertes depuis l'app mobile."
+
+telegram_chat_id:
+  type: str
+  when: "[@ alerts_channel == 'telegram' @]"
+  help: "chat_id Telegram de la conversation ou du groupe qui reçoit les alertes (ex. -1001234567890)."
+  validator: "[% if alerts_channel == 'telegram' and not (telegram_chat_id | regex_search('^-?[0-9]+$')) %]chat_id numérique attendu[% endif %]"
+
 # --- Sauvegardes (S3) -------------------------------------------------------
 
-backup_s3_endpoint:
+backup_s3_provider:
   type: str
-  default: "https://s3.gra.io.cloud.ovh.net"
-  help: "Endpoint S3 des sauvegardes Velero."
+  default: ovh
+  choices:
+    OVH Object Storage: ovh
+    Scaleway: scaleway
+    AWS S3: aws
+    Backblaze B2: backblaze
+    Cloudflare R2: r2
+    Autre (compatible S3): other
+  help: "Fournisseur du stockage S3 des sauvegardes Velero."
 
 backup_s3_region:
   type: str
-  default: gra
+  default: "[@ {'ovh': 'gra', 'scaleway': 'fr-par', 'aws': 'eu-west-3', 'backblaze': 'eu-central-003', 'r2': 'auto', 'other': 'us-east-1'}[backup_s3_provider] @]"
   help: "Région S3."
+
+backup_s3_endpoint:
+  type: str
+  default: "[% if backup_s3_provider == 'ovh' %]https://s3.[@ backup_s3_region @].io.cloud.ovh.net[% elif backup_s3_provider == 'scaleway' %]https://s3.[@ backup_s3_region @].scw.cloud[% elif backup_s3_provider == 'aws' %]https://s3.[@ backup_s3_region @].amazonaws.com[% elif backup_s3_provider == 'backblaze' %]https://s3.[@ backup_s3_region @].backblazeb2.com[% endif %]"
+  help: "Endpoint S3. Cloudflare R2 : https://<account-id>.r2.cloudflarestorage.com"
+  validator: "[% if not backup_s3_endpoint.startswith('https://') %]Endpoint https:// obligatoire[% endif %]"
 
 backup_s3_bucket:
   type: str
