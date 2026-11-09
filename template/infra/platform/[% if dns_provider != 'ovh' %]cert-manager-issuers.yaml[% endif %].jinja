@@ -1,0 +1,23 @@
+# ClusterIssuers Let's Encrypt (DNS-01 via le solveur natif de cert-manager).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager-issuers
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1" # après cert-manager (CRDs) et le secret du fournisseur DNS
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/[@ github_owner @]/[@ github_repo @].git
+    targetRevision: main
+    path: infra/01-cert-manager
+    directory:
+      include: "cluster-issuers.yaml"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }
+    syncOptions:
+      - ServerSideApply=true

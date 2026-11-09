@@ -1,0 +1,12 @@
+preview_subdomain: preview
+acme_email: admin@example.org
+github_owner: alice
+github_repo: plateforme
+backup_s3_bucket: sauvegardes
+server_address: 203.0.113.10
+domain: cf.example.org
+dns_provider: cloudflare
+profile: medium
+alerts_channel: telegram
+telegram_chat_id: "-1001234567890"
+backup_s3_provider: scaleway

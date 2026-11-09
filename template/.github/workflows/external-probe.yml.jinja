@@ -1,4 +1,4 @@
-# Sonde externe ("dead man's switch") : si tout le VPS tombe, Alertmanager et ntfy
+# Sonde externe ("dead man's switch") : si tout le VPS tombe, Alertmanager et [@ 'ntfy' if alerts_channel == 'ntfy' else 'vmalert' @]
 # tombent avec lui et aucune alerte ne part. Ce workflow tourne chez GitHub (runner
 # hébergé, PAS sur ARC qui est sur le VPS) et vérifie les services publics.
 #   - panne  : ouvre une issue "incident" (notification app GitHub + email) et échoue
@@ -37,7 +37,9 @@ jobs:
             https://app.[@ domain @]/healthz \
             https://argocd.[@ domain @]/healthz \
             https://grafana.[@ domain @]/api/health \
+[%- if alerts_channel == 'ntfy' %]
             https://ntfy.[@ domain @]/v1/health \
+[%- endif %]
             ${{ inputs.simuler_panne && 'https://panne-simulee.[@ domain @]/healthz' || '' }}; do
             [ -z "$url" ] && continue
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --retry 2 --retry-delay 10 "$url" || true)

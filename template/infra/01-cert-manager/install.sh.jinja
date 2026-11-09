@@ -1,10 +1,27 @@
 #!/usr/bin/env bash
+[%- if dns_provider == 'ovh' %]
 # Étape 1 — cert-manager + webhook OVH (challenges DNS-01 -> certificats wildcard).
 #
 # Prérequis : clés API OVH créées sur https://eu.api.ovh.com/createToken/
 # avec les droits GET/POST/PUT/DELETE sur /domain/zone/*
 #
 #   export OVH_APPLICATION_KEY=... OVH_APPLICATION_SECRET=... OVH_CONSUMER_KEY=...
+[%- elif dns_provider == 'cloudflare' %]
+# Étape 1 — cert-manager (challenges DNS-01 Cloudflare -> certificats wildcard).
+#
+# Prérequis : token API Cloudflare (My Profile > API Tokens > Create Token,
+# modèle « Edit zone DNS », limité à la zone du domaine)
+#
+#   read -rsp "Token Cloudflare : " CLOUDFLARE_API_TOKEN; echo; export CLOUDFLARE_API_TOKEN
+[%- elif dns_provider == 'route53' %]
+# Étape 1 — cert-manager (challenges DNS-01 Route 53 -> certificats wildcard).
+#
+# Prérequis : utilisateur IAM [@ route53_access_key_id @] autorisé à
+# route53:GetChange, route53:ChangeResourceRecordSets, route53:ListResourceRecordSets
+# (zone du domaine) et route53:ListHostedZonesByName
+#
+#   read -rsp "Secret access key AWS : " ROUTE53_SECRET_ACCESS_KEY; echo; export ROUTE53_SECRET_ACCESS_KEY
+[%- endif %]
 #   ./infra/01-cert-manager/install.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -13,8 +30,10 @@ cd "$(dirname "$0")"
 # relance le script, vérifie, puis commite. Surcharge possible par variable d'env.
 # renovate: datasource=helm depName=cert-manager registryUrl=https://charts.jetstack.io
 CERT_MANAGER_VERSION="${CERT_MANAGER_VERSION:-v1.21.3}"
+[%- if dns_provider == 'ovh' %]
 # renovate: datasource=helm depName=cert-manager-webhook-ovh registryUrl=https://aureq.github.io/cert-manager-webhook-ovh/
 OVH_WEBHOOK_VERSION="${OVH_WEBHOOK_VERSION:-0.9.19}"
+[%- endif %]
 
 # Une fois l'app of apps en place (infra/platform/), Argo CD gère ces composants :
 # le script ne sert plus qu'au premier démarrage du cluster.
@@ -31,6 +50,7 @@ else
     --set crds.enabled=true \
     --wait
 fi
+[%- if dns_provider == 'ovh' %]
 
 echo "==> Secret des clés API OVH"
 if kubectl -n cert-manager get sealedsecret ovh-credentials >/dev/null 2>&1; then
@@ -59,6 +79,28 @@ else
   kubectl apply -f rbac-ovh-secret.yaml
   kubectl apply -f cluster-issuers.yaml
 fi
+[%- else %]
+[%- set secret_name = 'cloudflare-api-token' if dns_provider == 'cloudflare' else 'route53-credentials' %]
+[%- set secret_key = 'api-token' if dns_provider == 'cloudflare' else 'secret-access-key' %]
+[%- set secret_var = 'CLOUDFLARE_API_TOKEN' if dns_provider == 'cloudflare' else 'ROUTE53_SECRET_ACCESS_KEY' %]
+
+echo "==> Secret du fournisseur DNS"
+if kubectl -n cert-manager get sealedsecret [@ secret_name @] >/dev/null 2>&1; then
+  echo "    géré par Sealed Secrets (infra/secrets/) : rien à faire"
+else
+  : "${[@ secret_var @]:?Variable [@ secret_var @] manquante}"
+  kubectl -n cert-manager create secret generic [@ secret_name @] \
+    --from-literal=[@ secret_key @]="$[@ secret_var @]" \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+
+echo "==> ClusterIssuers"
+if argo_manages cert-manager-issuers; then
+  echo "    géré par Argo CD (infra/platform/cert-manager-issuers.yaml) : rien à faire"
+else
+  kubectl apply -f cluster-issuers.yaml
+fi
+[%- endif %]
 
 kubectl get clusterissuer
 echo

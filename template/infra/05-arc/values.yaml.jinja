@@ -6,8 +6,13 @@ runnerScaleSetName: arc-runners
 
 # 0 = aucun pod au repos (économise la RAM, ~15 s de démarrage par job)
 minRunners: 0
+[%- if profile == 'small' %]
 # 1 seul job à la fois : 3 builds parallèles saturent la mémoire du VPS (8 Go)
 maxRunners: 1
+[%- else %]
+# 3 jobs en parallèle au plus (VPS de 16 Go)
+maxRunners: 3
+[%- endif %]
 
 # Pas de containerMode : les images sont construites par BuildKit (infra/04-buildkit)
 template:

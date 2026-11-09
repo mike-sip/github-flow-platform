@@ -24,18 +24,18 @@ merge sur main ─▶ build main-<sha> ─▶ commit du tag dans values-prod.yam
 | Brique | Outil | Dossier |
 |---|---|---|
 | Kubernetes | k3s | `infra/00-vps` |
-| TLS (wildcard, DNS-01 OVH) | cert-manager + cert-manager-webhook-ovh | `infra/01-cert-manager` |
+| TLS (wildcard, DNS-01 [@ {'ovh': 'OVH', 'cloudflare': 'Cloudflare', 'route53': 'Route 53'}[dns_provider] @]) | cert-manager[@ ' + cert-manager-webhook-ovh' if dns_provider == 'ovh' else '' @] | `infra/01-cert-manager` |
 | Routage | Traefik (inclus dans k3s) + Gateway API | `infra/02-gateway` |
 | Registre d'images | Zot | `infra/03-registry` |
 | Build d'images | BuildKit rootless | `infra/04-buildkit` |
 | Runners CI | Actions Runner Controller (ARC) | `infra/05-arc` |
 | GitOps, previews, notifications, SSO | Argo CD (+ ApplicationSet, Notifications, Dex) | `infra/06-argocd` |
-| Sauvegardes (vers OVH Object Storage) | Velero + Kopia | `infra/07-velero` |
+| Sauvegardes (vers [@ 'OVH Object Storage' if backup_s3_provider == 'ovh' else 'un stockage S3' @]) | Velero + Kopia | `infra/07-velero` |
 | Secrets chiffrés dans Git | Sealed Secrets (appliqués par Argo CD) | `infra/08-sealed-secrets`, `infra/secrets` |
 | Infra gérée par Argo CD (app of apps) | Application racine `platform-root` | `infra/root-app.yaml`, `infra/platform` |
 | Mises à jour des dépendances | Renovate (CronJob, GitHub App) | `infra/09-renovate`, `renovate.json` |
 | Observabilité (métriques, logs, alertes) | VictoriaMetrics, VictoriaLogs, Grafana (`https://grafana.<domaine>`) | `infra/10-monitoring` |
-| Notifications push des alertes | ntfy self-hosted (`https://ntfy.<domaine>`, app mobile ntfy) | `infra/11-ntfy` |
+[% if alerts_channel == 'ntfy' %]| Notifications push des alertes | ntfy self-hosted (`https://ntfy.<domaine>`, app mobile ntfy) | `infra/11-ntfy` |[% else %]| Notifications des alertes | Alertmanager → [@ alerts_channel | capitalize @] | `infra/10-monitoring` |[% endif %]
 | Supply chain : scan et signature des images | Trivy + cosign (CI) | `.github/actions/scan-and-sign` |
 | Mises à jour de k3s (GitOps) | system-upgrade-controller + Plan | `infra/13-system-upgrade` |
 | App | Node.js sans dépendance + `node:test` | `app/` |
@@ -46,11 +46,11 @@ merge sur main ─▶ build main-<sha> ─▶ commit du tag dans values-prod.yam
 
 ## 0. Prérequis
 
-- **VPS OVH** sous Ubuntu 24.04 LTS (ou Debian 12), **4 vCPU / 8 Go de RAM minimum**, 80 Go de disque, avec ta clé SSH.
-- **Un domaine dont la zone DNS est chez OVH.**
+- **VPS OVH** sous Ubuntu 24.04 LTS (ou Debian 12), **4 vCPU / [@ '8' if profile == 'small' else '16' @] Go de RAM minimum** (profil `[@ profile @]`), 80 Go de disque, avec ta clé SSH.
+- **Un domaine dont la zone DNS est chez [@ {'ovh': 'OVH', 'cloudflare': 'Cloudflare', 'route53': 'Route 53'}[dns_provider] @].**
 - **Un dépôt GitHub privé** pour ce projet. C'est important : avec des runners self-hosted, une PR venant d'un fork sur un dépôt public exécuterait du code sur ton serveur.
 
-### DNS (zone OVH)
+### DNS (zone [@ {'ovh': 'OVH', 'cloudflare': 'Cloudflare', 'route53': 'Route 53'}[dns_provider] @])
 
 | Type | Nom | Cible |
 |---|---|---|
@@ -82,7 +82,7 @@ On crée deux GitHub Apps (Settings > Developer settings > GitHub Apps > New), u
 
 Optionnel, pour le SSO : crée une **OAuth App** avec comme callback `https://argocd.<domaine>/api/dex/callback`.
 
-Pour les clés API OVH (DNS-01), passe par https://eu.api.ovh.com/createToken/ avec les droits `GET/POST/PUT/DELETE` sur `/domain/zone/*`.
+[% if dns_provider == 'ovh' %]Pour les clés API OVH (DNS-01), passe par https://eu.api.ovh.com/createToken/ avec les droits `GET/POST/PUT/DELETE` sur `/domain/zone/*`.[% elif dns_provider == 'cloudflare' %]Pour le DNS-01, crée un token API Cloudflare (*My Profile → API Tokens*, modèle *Edit zone DNS*, limité à la zone du domaine).[% else %]Pour le DNS-01, utilise l'utilisateur IAM `[@ route53_access_key_id @]` avec les droits `route53:GetChange`, `route53:ChangeResourceRecordSets`, `route53:ListResourceRecordSets` sur la zone et `route53:ListHostedZonesByName`.[% endif %]
 
 ## 3. Installer l'infrastructure (sur le VPS)
 
@@ -93,7 +93,7 @@ sudo ./infra/00-vps/bootstrap.sh
 ```
 
 ```bash
-export OVH_APPLICATION_KEY=... OVH_APPLICATION_SECRET=... OVH_CONSUMER_KEY=...
+[% if dns_provider == 'ovh' %]export OVH_APPLICATION_KEY=... OVH_APPLICATION_SECRET=... OVH_CONSUMER_KEY=...[% elif dns_provider == 'cloudflare' %]read -rsp "Token Cloudflare : " CLOUDFLARE_API_TOKEN; echo; export CLOUDFLARE_API_TOKEN[% else %]read -rsp "Secret access key AWS : " ROUTE53_SECRET_ACCESS_KEY; echo; export ROUTE53_SECRET_ACCESS_KEY[% endif %]
 ./infra/01-cert-manager/install.sh
 ```
 
@@ -123,7 +123,7 @@ export DEX_GITHUB_CLIENT_ID=... DEX_GITHUB_CLIENT_SECRET=...   # optionnel
 ```bash
 read -rp  "Access key : " VELERO_S3_ACCESS_KEY; export VELERO_S3_ACCESS_KEY
 read -rsp "Secret key : " VELERO_S3_SECRET_KEY; echo; export VELERO_S3_SECRET_KEY
-export VELERO_BUCKET=mon-bucket VELERO_REGION=gra
+export VELERO_BUCKET=mon-bucket VELERO_REGION=[@ backup_s3_region @]
 ./infra/07-velero/install.sh
 ```
 
@@ -131,7 +131,7 @@ export VELERO_BUCKET=mon-bucket VELERO_REGION=gra
 ./infra/08-sealed-secrets/install.sh
 ```
 
-Une fois Sealed Secrets installé, les secrets saisis ci-dessus (clés OVH, GitHub Apps, Dex, S3) sont scellés dans `infra/secrets/` et appliqués par Argo CD : relancer un script ne les redemande plus.
+Une fois Sealed Secrets installé, les secrets saisis ci-dessus (clés [@ {'ovh': 'OVH', 'cloudflare': 'Cloudflare', 'route53': 'Route 53'}[dns_provider] @], GitHub Apps, Dex, S3) sont scellés dans `infra/secrets/` et appliqués par Argo CD : relancer un script ne les redemande plus.
 
 ### App of apps : l'infra gérée par Argo CD
 
@@ -154,11 +154,11 @@ helm template argocd argo/argo-cd --version 10.15.0 -n argocd -f infra/06-argocd
 
 - **Métriques** : vmagent collecte nœud, kubelet, kube-state-metrics, CoreDNS, API server et les composants VictoriaMetrics ; stockage VMSingle, 15 jours.
 - **Logs** : vlagent (DaemonSet) envoie les logs de tous les pods à VictoriaLogs, 7 jours. Dans Grafana : *Explore* → datasource *VictoriaLogs*, requêtes LogsQL (ex. `kubernetes.pod_namespace:production error`).
-- **Alertes** : règles Kubernetes par défaut, sauvegardes Velero (échec, plus de 26 h sans succès), certificats (non prêts, expiration < 14 j / < 5 j), alertes mémoire du nœud calibrées sur l'incident Kyverno (disponible < 20 % / < 10 %, pression mémoire PSI > 5 %), évaluées par vmalert, visibles dans Grafana (*Alerting*), et **envoyées en push** par Alertmanager sur ntfy (topic `alertes`, regroupées par alerte et namespace, rappel toutes les 12 h, notification de résolution). Abonnement : app ntfy, serveur `https://ntfy.<domaine>`, utilisateur `mike`, mot de passe : `kubectl -n ntfy get secret ntfy-auth -o jsonpath='{.data.mike-password}' | base64 -d`.
+- **Alertes** : règles Kubernetes par défaut, sauvegardes Velero (échec, plus de 26 h sans succès), certificats (non prêts, expiration < 14 j / < 5 j), alertes mémoire du nœud calibrées sur l'incident Kyverno (disponible < 20 % / < 10 %, pression mémoire PSI > 5 %), évaluées par vmalert, visibles dans Grafana (*Alerting*), [% if alerts_channel == 'ntfy' %]et **envoyées en push** par Alertmanager sur ntfy (topic `alertes`, regroupées par alerte et namespace, rappel toutes les 12 h, notification de résolution). Abonnement : app ntfy, serveur `https://ntfy.<domaine>`, utilisateur `[@ ntfy_user @]`, mot de passe : `kubectl -n ntfy get secret ntfy-auth -o jsonpath='{.data.[@ ntfy_user @]-password}' | base64 -d`.[% else %]et **envoyées sur [@ alerts_channel | capitalize @]** par Alertmanager (regroupées par alerte et namespace, rappel toutes les 12 h, notification de résolution). Identifiants du canal : SealedSecret `monitoring/[@ 'alertmanager-' ~ alerts_channel @]` (clé `[@ 'bot-token' if alerts_channel == 'telegram' else 'webhook-url' @]`), à sceller comme indiqué dans « Modifier ou ajouter un secret ».[% endif %]
 - **Grafana** : connexion via GitHub uniquement (OAuth App dont l'identifiant est scellé dans `monitoring/grafana-github-oauth`), réservée au compte autorisé dans `role_attribute_path`. Compte admin de secours (si le SSO casse) : mot de passe via `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d`, utilisable sur l'API (authentification basique) ; pour l'interface, repasser temporairement `auth.disable_login_form` à `false` dans `values.yaml`.
 - **Argo CD** : métriques de ses composants collectées, dashboard officiel *ArgoCD*, alertes si la prod n'est plus Healthy, si une Application reste OutOfSync 15 min ou si une synchronisation échoue (previews exclues).
 - **Demo app** : l'app expose `/metrics` sur un port dédié (9091, jamais routé publiquement) — requêtes par route et statut, histogramme de latence, version déployée, mémoire. Le chart crée un `VMServiceScrape` : la prod et chaque preview sont collectées automatiquement. Dashboard *Demo app (prod et previews)* ; alertes prod : app injoignable, plus de 5 % d'erreurs 5xx, p95 > 1 s.
-- **Sonde externe** (`.github/workflows/external-probe.yml`) : toutes les 30 min, un runner hébergé par GitHub (hors VPS) interroge les services publics. Si le VPS tombe (et ntfy avec lui), il ouvre une issue `incident` (notification GitHub + email) puis la ferme au rétablissement. Test : *Actions → Sonde externe → Run workflow* avec `simuler_panne`.
+- **Sonde externe** (`.github/workflows/external-probe.yml`) : toutes les 30 min, un runner hébergé par GitHub (hors VPS) interroge les services publics. Si le VPS tombe (et l'alerting avec lui), il ouvre une issue `incident` (notification GitHub + email) puis la ferme au rétablissement. Test : *Actions → Sonde externe → Run workflow* avec `simuler_panne`.
 - Ressources hors chart (route Grafana, collectes, règles, dashboards) : `infra/10-monitoring/manifests/`.
 
 ### Modifier ou ajouter un secret
@@ -217,7 +217,7 @@ cd app && npm test && npm start
 
 | Symptôme | Commande |
 |---|---|
-| Le certificat n'est jamais prêt | `kubectl -n gateway describe certificate wildcard`, `kubectl get challenges -A`, `kubectl -n cert-manager logs deploy/cert-manager-webhook-ovh` |
+| Le certificat n'est jamais prêt | `kubectl -n gateway describe certificate wildcard`, `kubectl get challenges -A`, `kubectl -n cert-manager logs deploy/[@ 'cert-manager-webhook-ovh' if dns_provider == 'ovh' else 'cert-manager' @]` |
 | Les jobs restent « Queued » | `kubectl -n arc-systems logs deploy/arc-gha-rs-controller`, `kubectl -n arc-runners get pods` |
 | Le build échoue sur BuildKit | `kubectl -n buildkit logs deploy/buildkitd` |
 | `ImagePullBackOff` | Le build est-il terminé ? `cat /etc/rancher/k3s/registries.yaml`, `curl -u ci:... https://registry.<domaine>/v2/_catalog` |
@@ -262,19 +262,19 @@ Le chart `chart/app` pose deux garde-fous dans chaque namespace (prod et preview
 
 Vérifier : `kubectl -n preview-pr-<N> describe resourcequota`, `kubectl -n production get networkpolicy`.
 
-## 10. Restaurer une sauvegarde (runbook)
+[% set ex = 'ntfy' if alerts_channel == 'ntfy' else 'monitoring' %]## 10. Restaurer une sauvegarde (runbook)
 
-Velero sauvegarde chaque nuit (03:00 UTC, 30 jours de rétention) tous les objets et le contenu des volumes (Kopia), hors `buildkit` et `arc-runners`. Procédure **testée le 2026-11-08** sur ntfy : sauvegarde, restauration dans un namespace séparé, données identiques (empreintes SHA-256 de `cache.db`, utilisateurs et droits).
+Velero sauvegarde chaque nuit (03:00 UTC, 30 jours de rétention) tous les objets et le contenu des volumes (Kopia), hors `buildkit` et `arc-runners`. [% if alerts_channel == 'ntfy' %]Procédure **testée le 2026-11-08** sur ntfy : sauvegarde, restauration dans un namespace séparé, données identiques (empreintes SHA-256 de `cache.db`, utilisateurs et droits).[% else %]Exemple ci-dessous avec le namespace `[@ ex @]`.[% endif %]
 
 **Tester sans risque** (restauration à côté de l'original) :
 
 ```bash
 velero backup get
-velero restore create test --from-backup <sauvegarde> --include-namespaces ntfy \
-  --namespace-mappings ntfy:ntfy-restore \
+velero restore create test --from-backup <sauvegarde> --include-namespaces [@ ex @] \
+  --namespace-mappings [@ ex @]:[@ ex @]-restore \
   --exclude-resources httproutes.gateway.networking.k8s.io,sealedsecrets.bitnami.com
-kubectl -n ntfy-restore get pods,pvc      # puis comparer les données
-kubectl delete namespace ntfy-restore
+kubectl -n [@ ex @]-restore get pods,pvc      # puis comparer les données
+kubectl delete namespace [@ ex @]-restore
 ```
 
 On exclut l'`HTTPRoute` (même nom d'hôte que l'original) et le `SealedSecret` (chiffré pour l'ancien namespace) ; le `Secret` déchiffré est restauré tel quel.
@@ -282,11 +282,11 @@ On exclut l'`HTTPRoute` (même nom d'hôte que l'original) et le `SealedSecret` 
 **Restauration réelle** d'un namespace géré par Argo CD : Argo CD recréerait aussitôt un namespace vide (volume vide compris) et Velero ne remplace pas une ressource existante. Il faut donc suspendre la synchronisation automatique de `platform-root`, de l'Application concernée et de `infra-secrets` (si le namespace contient un SealedSecret), restaurer, puis réactiver :
 
 ```bash
-for a in platform-root ntfy infra-secrets; do
+for a in platform-root [@ ex @] infra-secrets; do
   kubectl -n argocd patch app $a --type json -p '[{"op":"remove","path":"/spec/syncPolicy/automated"}]'
 done
-kubectl delete namespace ntfy                       # simulation de sinistre
-velero restore create --from-backup <sauvegarde> --include-namespaces ntfy --wait
+kubectl delete namespace [@ ex @]                       # simulation de sinistre
+velero restore create --from-backup <sauvegarde> --include-namespaces [@ ex @] --wait
 kubectl -n argocd patch app platform-root --type merge \
   -p '{"spec":{"syncPolicy":{"automated":{"prune":false,"selfHeal":true}}}}'
 # platform-root resynchronise les autres Applications et leur rend leur synchronisation automatique
