@@ -39,7 +39,7 @@ jobs:
 
       # IMPORTANT : on tague avec pull_request.head.sha (dernier commit de la branche),
       # PAS github.sha (commit de merge temporaire). Argo CD déploie {{.head_sha}}.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         id: build
         with:
           context: app

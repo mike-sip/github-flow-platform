@@ -103,6 +103,11 @@ argocd_installation_id:
   default: ""
   help: "ID d'installation de la GitHub App Argo CD (non sensible)."
 
+renovate_extra_repositories:
+  type: str
+  default: ""
+  help: "Autres dépôts suivis par le Renovate du cluster, séparés par des virgules (ex. alice/mon-template). Ils doivent être dans la même installation de la GitHub App Renovate."
+
 # --- Serveur ----------------------------------------------------------------
 
 server_address:

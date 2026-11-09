@@ -19,7 +19,8 @@ data:
 
     const appId = readFileSync("/secrets/app-id", "utf8").trim();
     const key = readFileSync("/secrets/private-key", "utf8");
-    const repo = process.env.RENOVATE_REPOSITORIES;
+    // Tous les dépôts suivis sont dans la même installation de l'App : le premier suffit
+    const repo = process.env.RENOVATE_REPOSITORIES.split(",")[0].trim();
     const b64 = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
     const now = Math.floor(Date.now() / 1000);
@@ -70,7 +71,7 @@ spec:
                 - export RENOVATE_TOKEN="$(node /scripts/token.mjs)" && exec renovate
               env:
                 - { name: RENOVATE_PLATFORM, value: github }
-                - { name: RENOVATE_REPOSITORIES, value: [@ github_owner @]/[@ github_repo @] }
+                - { name: RENOVATE_REPOSITORIES, value: "[@ github_owner @]/[@ github_repo @][@ "," ~ renovate_extra_repositories if renovate_extra_repositories else "" @]" }
                 # Le dépôt contient déjà son renovate.json : pas de PR d'onboarding.
                 - { name: RENOVATE_ONBOARDING, value: "false" }
                 - { name: RENOVATE_REQUIRE_CONFIG, value: required }

@@ -10,3 +10,4 @@ profile: medium
 alerts_channel: telegram
 telegram_chat_id: "-1001234567890"
 backup_s3_provider: scaleway
+renovate_extra_repositories: alice/autre-depot

@@ -44,6 +44,12 @@ Les variables utilisent les délimiteurs `[@ … @]` (blocs `[% … %]`), car le
 
 La CI du template (`.github/workflows/template.yml`) génère une combinaison par fichier de `tests/stacks/` et vérifie le résultat : variables toutes remplacées, YAML valide, scripts bash (`bash -n`, shellcheck), manifestes (kubeconform), chart Helm.
 
+## Mises à jour des dépendances
+
+Le Renovate du lab suit aussi ce dépôt (option `renovate_extra_repositories` du lab). `renovate.json` à la racine reprend les règles de `template/renovate.json` (preset local) et les applique aux chemins `template/…`, fichiers `.jinja` compris. Une fois une PR Renovate mergée ici, publier un tag puis lancer `uvx copier update` dans les dépôts générés.
+
+Renovate ne lit pas les fichiers dont le YAML n'est valide qu'après rendu (blocs `[% if %]`) : leurs versions éventuelles sont à suivre à la main. Aujourd'hui, aucun ne contient de version figée.
+
 ## Ce que le template ne livre pas
 
 Ces fichiers sont propres à un cluster et seront générés par le bootstrap (étape 3 de la feuille de route) :
