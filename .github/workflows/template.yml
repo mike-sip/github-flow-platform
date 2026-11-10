@@ -110,6 +110,13 @@ jobs:
             echo "::error::Délimiteurs du template restés dans le rendu"; exit 1
           fi
 
+      - name: Scripts exécutables
+        run: |
+          # Les README lancent les scripts directement (sudo ./infra/...) : le bit x est indispensable
+          if find "$RENDU" -name '*.sh' ! -perm -u+x | grep .; then
+            echo "::error::Scripts sans droit d'exécution (git update-index --chmod=+x)"; exit 1
+          fi
+
       - name: YAML valide
         run: |
           python3 - "$RENDU" <<'EOF'
