@@ -59,6 +59,50 @@ merge sur main ─▶ build main-<sha> ─▶ commit du tag dans values-prod.yam
 
 Un enregistrement explicite existant (par exemple `www` ou `mail`) reste prioritaire sur le wildcard.
 
+## Installation rapide (bootstrap)
+
+Le bootstrap prépare tout depuis ton poste, puis une seule commande installe le cluster. Les sections 1 à 4 décrivent la même installation à la main, étape par étape : elles restent la référence pour comprendre ce qui se passe.
+
+Prérequis sur ton poste : [uv](https://docs.astral.sh/uv/) et [GitHub CLI](https://cli.github.com) connecté (`gh auth login`), dans ce dépôt poussé sur GitHub.
+
+**1. Deux OAuth Apps GitHub pour le SSO** (*Settings → Developer settings → OAuth Apps*). GitHub ne permet pas de les créer automatiquement :
+
+| OAuth App | Authorization callback URL |
+|---|---|
+| Argo CD | `https://argocd.[@ domain @]/api/dex/callback` |
+| Grafana | `https://grafana.[@ domain @]/login/github` |
+
+**2. Bootstrap** : génère les clés et mots de passe, crée les 4 GitHub Apps (un clic de validation chacune dans le navigateur, puis l'installation sur le dépôt), demande les identifiants externes ([@ {'ovh': 'clés API OVH', 'cloudflare': 'token Cloudflare', 'route53': 'clé secrète AWS'}[dns_provider] @], clés S3, OAuth Apps[@ ', canal d\'alerte' if alerts_channel != 'ntfy' else '' @]), scelle les secrets dans `infra/secrets/` et configure le dépôt GitHub (secrets Actions, webhooks, ruleset) :
+
+```bash
+uv run bootstrap/bootstrap.py all
+```
+
+Tout ce qui est secret reste dans `.bootstrap/` (ignoré par Git), **y compris la clé privée de Sealed Secrets** : garde une copie chiffrée de ce dossier hors de ton poste. Chaque étape peut être relancée seule (`init`, `apps`, `credentials`, `seal`, `github`) ; `status` indique ce qui manque.
+
+**3. Reporter les IDs de l'App Argo CD** (la commande exacte est affichée par le bootstrap), puis pousser :
+
+```bash
+uvx copier update --defaults --data argocd_app_id=<id> --data argocd_installation_id=<id>
+git add -A && git commit -m "chore: secrets et configuration du cluster" && git push
+```
+
+**4. Sur le VPS** (dépôt cloné) :
+
+```bash
+sudo ./infra/00-vps/bootstrap.sh
+```
+
+```bash
+scp -r .bootstrap/vps <user>@<ip-du-vps>:/root/bootstrap-vps   # depuis ton poste
+```
+
+```bash
+sudo ./infra/bootstrap-cluster.sh /root/bootstrap-vps
+```
+
+`bootstrap-cluster.sh` installe la clé et le contrôleur Sealed Secrets, Argo CD, puis l'Application racine : Argo CD déploie ensuite toute la plateforme depuis Git. Supprime `/root/bootstrap-vps` du VPS une fois l'installation terminée.
+
 ## 1. Configurer le projet
 
 Ce dépôt a été généré par le template Copier `github-flow-platform` à partir d'un fichier `stack.yaml` (domaine, dépôt GitHub, fournisseurs…). Les valeurs utilisées sont dans `.copier-answers.yml`.

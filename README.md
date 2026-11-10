@@ -52,7 +52,7 @@ Renovate ne lit pas les fichiers dont le YAML n'est valide qu'après rendu (bloc
 
 ## Ce que le template ne livre pas
 
-Ces fichiers sont propres à un cluster et seront générés par le bootstrap (étape 3 de la feuille de route) :
+Ces fichiers sont propres à un cluster : `uv run bootstrap/bootstrap.py seal` les génère dans le dépôt généré.
 
 - `infra/secrets/*.yaml` : SealedSecrets chiffrés avec la clé du cluster ;
 - `infra/08-sealed-secrets/pub-cert.pem` : certificat public de Sealed Secrets ;
@@ -62,7 +62,7 @@ Ces fichiers sont propres à un cluster et seront générés par le bootstrap (�
 
 1. ✅ **Centraliser la configuration** : `stack.yaml` et variables dans tous les fichiers concernés.
 2. ✅ **Fournisseurs interchangeables** : DNS (OVH, Cloudflare, Route 53), stockage S3, canal d'alerte (ntfy, Telegram, Discord, Slack), profils `small` et `medium`. Reste à faire : un profil « cluster existant » (sans k3s) et Kyverno pour `medium`.
-3. Écrire le bootstrap : secrets générés et scellés, GitHub Apps créées par manifest flow, clé cosign.
+3. ✅ **Bootstrap** (`bootstrap/bootstrap.py` + `infra/bootstrap-cluster.sh`) : clé Sealed Secrets générée sur le poste, mots de passe et clé cosign, GitHub Apps par manifest flow, secrets scellés, dépôt GitHub configuré, cluster installé en une commande. Le scellement est testé en CI contre un vrai contrôleur (kind) ; le parcours complet sur un VPS neuf reste à valider (étape 4).
 4. Tester une reconstruction complète sur un VPS jetable, idéalement chaque semaine.
 5. Documenter un démarrage en 15 minutes.
 6. Publier le template.

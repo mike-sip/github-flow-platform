@@ -18,8 +18,61 @@ env:
   KUBECONFORM_VERSION: v0.7.0
   # renovate: datasource=npm depName=renovate
   RENOVATE_VERSION: "44.222.4"
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.7"
 
 jobs:
+  # Le bootstrap scelle les secrets avec son propre code (pas kubeseal) : on vérifie
+  # qu'un vrai contrôleur Sealed Secrets, dans un cluster kind, les déchiffre à l'identique.
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [ovh-ntfy-small, cloudflare-telegram-medium]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Générer le dépôt et lancer le bootstrap (valeurs factices)
+        run: |
+          pipx install "uv==${UV_VERSION}"
+          uvx "copier==${COPIER_VERSION}" copy --defaults --vcs-ref HEAD \
+            --data-file "tests/stacks/${{ matrix.stack }}.yaml" . "$RUNNER_TEMP/rendu"
+          cd "$RUNNER_TEMP/rendu"
+          uv run bootstrap/bootstrap.py init --test-fixtures --no-cosign
+          uv run bootstrap/bootstrap.py seal
+          uv run bootstrap/bootstrap.py status
+
+      - name: Cluster kind et contrôleur Sealed Secrets avec la clé du bootstrap
+        working-directory: ${{ runner.temp }}/rendu
+        run: |
+          kind create cluster --wait 120s
+          kubectl -n kube-system create secret tls sealed-secrets-bootstrap-key \
+            --cert=.bootstrap/vps/sealed-secrets.crt --key=.bootstrap/vps/sealed-secrets.key \
+            --dry-run=client -o yaml \
+            | kubectl label --local -f - sealedsecrets.bitnami.com/sealed-secrets-key=active -o yaml \
+            | kubectl apply -f -
+          version=$(sed -nE 's/^ *targetRevision: *([^ #]+).*/\1/p' infra/platform/sealed-secrets.yaml | head -1)
+          helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets
+          helm install sealed-secrets sealed-secrets/sealed-secrets --namespace kube-system \
+            --version "$version" -f infra/08-sealed-secrets/values.yaml --wait
+
+      - name: Appliquer les SealedSecrets et vérifier le déchiffrement
+        working-directory: ${{ runner.temp }}/rendu
+        run: |
+          for f in infra/secrets/*.yaml; do
+            ns=$(sed -nE 's/^  namespace: (.+)$/\1/p' "$f" | head -1)
+            kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+            kubectl apply -f "$f"
+          done
+          sleep 15
+          uv run bootstrap/bootstrap.py verify
+          kubectl -n kube-system logs deploy/sealed-secrets-controller --tail=20
+
+
   # Les deux configurations Renovate (dépôt template et dépôts générés) sont valides
   renovate-config:
     runs-on: ubuntu-latest
